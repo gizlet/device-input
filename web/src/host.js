@@ -1,0 +1,184 @@
+// The host side: the page that owns the window and its focus (the gizlet.io
+// player, or a game page running on its own). It reads the keyboard, the
+// Gamepad API and the on-screen buttons, maps them, and hands each frame's
+// state to the game.
+import {
+  BUTTONS, bits, defaultConfig, emptyPad, isReserved, KEYS, parseConfig, positionIndex, resolve, swapAB, TARGETS,
+} from "./rules.js";
+
+export const PROTOCOL = "gizlet-input/v1";
+
+/** W3C standard gamepad button indexes, as positions. */
+const STANDARD = [
+  "south", "east", "west", "north", "left_shoulder", "right_shoulder", "left_trigger", "right_trigger",
+  "back", "start", "left_stick", "right_stick", "dpad_up", "dpad_down", "dpad_left", "dpad_right", "guide",
+];
+const LEFT_TRIGGER_AXIS = 4;
+const known = new Set(KEYS);
+
+/** A Gamepad API gamepad as a pad, by position. Only the standard mapping names buttons by position. */
+export function readGamepad(gamepad) {
+  const pad = emptyPad();
+  if (!gamepad || gamepad.mapping !== "standard") return pad;
+  gamepad.buttons.forEach((button, i) => {
+    const name = STANDARD[i];
+    if (!name) return;
+    if (name === "left_trigger" || name === "right_trigger") {
+      pad.axes[LEFT_TRIGGER_AXIS + (name === "right_trigger" ? 1 : 0)] = Math.min(1, Math.max(0, button.value));
+    } else if (button.pressed) {
+      pad.buttons[positionIndex(name)] = true;
+    }
+  });
+  for (let a = 0; a < 4; a++) pad.axes[a] = Math.min(1, Math.max(-1, gamepad.axes[a] ?? 0));
+  return pad;
+}
+
+const editable = (target) => target?.closest?.("input, textarea, select, [contenteditable=''], [contenteditable=true]");
+
+/**
+ * Starts reading the controls.
+ *
+ * - `config`: an input.json (text or object), or nothing for the defaults.
+ * - `swapAB`: Gizlet OS's A/B setting; ignored when `config` is given.
+ * - `target`: where keys are read, `window` by default.
+ * - `onState(state)`: called whenever the state changes, and with each press.
+ * - `onText(chars)`: characters typed while the game takes text.
+ *
+ * Returns the host: `press(source, button)` and `release(source)` for
+ * on-screen buttons, `setConfig`, `setTextMode`, `keysFor(button)`, `state()`
+ * and `stop()`.
+ */
+export function createHost({ config, swapAB: swap = false, target = globalThis, onState, onText } = {}) {
+  let mapping = swapAB(config == null ? defaultConfig() : parseConfig(config), swap);
+  const keys = new Set();
+  const tappedKeys = new Set();
+  const touch = new Map();
+  let touchTaps = 0;
+  let padTaps = emptyPad();
+  let lastPads = [];
+  let textMode = false;
+  let last = "";
+  let frame = 0;
+  let current = { buttons: 0, presses: 0, sticks: [0, 0, 0, 0], raw: [0, 0, 0, 0], triggers: [0, 0] };
+
+  function pads() {
+    const list = globalThis.navigator?.getGamepads?.() ?? [];
+    return [...list].filter(Boolean).map(readGamepad);
+  }
+
+  function tick() {
+    const now = pads();
+    // A controller button down now and not on the previous frame is a press.
+    for (const pad of now) {
+      pad.buttons.forEach((down, i) => { if (down && !lastPads.some((p) => p.buttons[i])) padTaps.buttons[i] = true; });
+    }
+    lastPads = now;
+    let touchBits = 0;
+    for (const b of touch.values()) touchBits |= 1 << b;
+    const mapped = resolve(mapping, { keys, pads: now });
+    const presses = bits(resolve(mapping, { keys: tappedKeys, pads: [padTaps] }).buttons) | touchTaps;
+    tappedKeys.clear();
+    padTaps = emptyPad();
+    touchTaps = 0;
+    current = {
+      buttons: bits(mapped.buttons) | touchBits,
+      presses,
+      sticks: mapped.sticks.flat(),
+      raw: mapped.raw.flat(),
+      triggers: mapped.triggers,
+    };
+    const key = JSON.stringify({ ...current, presses: 0 });
+    if (key !== last || presses) {
+      last = key;
+      onState?.(current);
+    }
+    frame = globalThis.requestAnimationFrame?.(tick) ?? setTimeout(tick, 16);
+  }
+
+  function clear() {
+    keys.clear();
+    touch.clear();
+  }
+
+  function onKey(event) {
+    if (event.defaultPrevented && event.type === "keydown") return;
+    if (editable(event.target)) return;
+    if (event.key === "Meta") clear(); // macOS drops the keyups of keys held with ⌘.
+    if (event.metaKey || event.ctrlKey || event.altKey || event.isComposing) return;
+    const code = event.code;
+    if (textMode && event.type === "keydown" && !code.startsWith("Arrow")) {
+      const ch = event.key === "Backspace" ? "\b" : event.key === "Enter" ? "\n" : event.key === "Escape" ? "\u001b"
+        : [...event.key].length === 1 ? event.key : "";
+      if (ch) { event.preventDefault(); onText?.([ch]); }
+      return;
+    }
+    if (isReserved(code) || !known.has(code)) return;
+    const bound = mapping.keyboard.some((list) => list.some((k) => KEYS[k] === code));
+    if (!bound) return;
+    event.preventDefault();
+    if (event.type === "keydown") {
+      if (!keys.has(code)) tappedKeys.add(code);
+      keys.add(code);
+    } else {
+      keys.delete(code);
+    }
+  }
+
+  const onVisibility = () => { if (globalThis.document?.hidden) clear(); };
+  target.addEventListener("keydown", onKey, true);
+  target.addEventListener("keyup", onKey, true);
+  globalThis.addEventListener?.("blur", clear);
+  globalThis.document?.addEventListener("visibilitychange", onVisibility);
+  tick();
+
+  return {
+    press(source, button) {
+      const b = typeof button === "number" ? button : TARGETS.indexOf(button);
+      if (b < 0 || b >= BUTTONS) return;
+      if (![...touch.values()].includes(b)) touchTaps |= 1 << b;
+      touch.set(source, b);
+    },
+    release(source) { touch.delete(source); },
+    setConfig(next, swapNext = false) { mapping = swapAB(next == null ? defaultConfig() : parseConfig(next), swapNext); clear(); },
+    setTextMode(on) { if (textMode !== !!on) { textMode = !!on; keys.clear(); } },
+    /** The key names bound to a Gizlet button or stick direction, in order. */
+    keysFor(button) {
+      const t = typeof button === "number" ? button : TARGETS.indexOf(button);
+      return (mapping.keyboard[t] ?? []).map((k) => KEYS[k]);
+    },
+    config() { return mapping; },
+    state() { return current; },
+    stop() {
+      globalThis.cancelAnimationFrame?.(frame);
+      clearTimeout(frame);
+      target.removeEventListener("keydown", onKey, true);
+      target.removeEventListener("keyup", onKey, true);
+      globalThis.removeEventListener?.("blur", clear);
+      globalThis.document?.removeEventListener("visibilitychange", onVisibility);
+    },
+  };
+}
+
+/**
+ * Connects a host to a game iframe: each state goes to the frame, and the
+ * frame's requests (text mode) come back. The frame is sandboxed without
+ * allow-same-origin, so its origin is opaque and messages use "*"; only
+ * messages from the frame's own window are accepted.
+ */
+export function connectFrame(iframe, options = {}) {
+  const post = (message) => iframe.contentWindow?.postMessage({ protocol: PROTOCOL, ...message }, "*");
+  const host = createHost({
+    ...options,
+    onState(state) { post({ state }); options.onState?.(state); },
+    onText(text) { post({ text }); },
+  });
+  function onMessage(event) {
+    if (event.source !== iframe.contentWindow || event.data?.protocol !== PROTOCOL) return;
+    if ("textMode" in event.data) host.setTextMode(event.data.textMode);
+    if (event.data.hello) post({ state: host.state() });
+  }
+  globalThis.addEventListener("message", onMessage);
+  const stop = host.stop;
+  host.stop = () => { stop(); globalThis.removeEventListener("message", onMessage); };
+  return host;
+}

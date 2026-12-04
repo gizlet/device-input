@@ -1,0 +1,186 @@
+//! The readers put together: one call a frame gives the Gizlet buttons,
+//! whatever reported them.
+//!
+//! - In a browser (`wasm32-unknown-emscripten`) the gizlet.io player has
+//!   already read and mapped the controls; the frame is its state.
+//! - On Gizlet OS with the `evdev` feature, the handheld's own devices are the
+//!   controllers, and raylib's view of the same gamepad is left out.
+//! - With the `raylib` feature, the keyboard and, without evdev gamepads,
+//!   raylib's gamepads.
+
+use crate::{InputConfig, Mapped, Pad, Raw, BUTTONS};
+
+/// The volume and power keys, which are not Gizlet buttons. Only Gizlet OS's
+/// evdev devices report them.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Extras {
+    /// Held now, by [`VOLUME_UP`], [`VOLUME_DOWN`] and [`POWER`], when the app
+    /// may act on them.
+    pub held: [bool; 3],
+    /// Pressed since the previous read, including keys released again.
+    pub presses: [bool; 3],
+    /// Held now and already handled by the system, such as Gizlet OS's volume
+    /// keys: to show, not to act on.
+    pub system: [bool; 3],
+}
+
+/// Index of each extra key in [`Extras`]' arrays.
+pub const VOLUME_UP: usize = 0;
+pub const VOLUME_DOWN: usize = 1;
+pub const POWER: usize = 2;
+
+/// One frame of controls.
+#[derive(Clone, Debug, Default)]
+pub struct Frame {
+    /// The Gizlet buttons held, the sticks and the triggers.
+    pub mapped: Mapped,
+    /// The same from the keyboard alone.
+    pub keys: Mapped,
+    /// The same from the controllers alone. In a browser the player sends
+    /// only the combination, which is reported here.
+    pub pads: Mapped,
+    /// Gizlet buttons pressed since the previous read, including ones
+    /// released again before it, so a quick tap between two frames is not
+    /// lost. Only readers that see such taps report them.
+    pub presses: [bool; BUTTONS],
+    pub extras: Extras,
+    /// A controller's guide (home) button is down. It is never a Gizlet
+    /// button; systems use it to leave an app.
+    pub guide: bool,
+    /// The connected controllers' names.
+    pub controllers: Vec<String>,
+}
+
+impl Frame {
+    /// Held now or pressed since the previous frame.
+    pub fn active(&self, b: crate::Button) -> bool {
+        self.mapped.down(b) || self.presses[b as usize]
+    }
+}
+
+/// The arrows keep moving the focus while a text field takes the keyboard.
+#[cfg(any(test, not(target_os = "emscripten")))]
+fn arrows() -> u128 {
+    ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"]
+        .iter()
+        .filter_map(|k| crate::key_index(k))
+        .fold(0, |bits, k| bits | 1 << k)
+}
+
+/// Reads the controls each frame.
+pub struct Input {
+    pub config: InputConfig,
+    #[cfg(all(target_os = "linux", feature = "evdev"))]
+    evdev: crate::evdev::Evdev,
+}
+
+impl Default for Input {
+    fn default() -> Input {
+        Input::new(InputConfig::load())
+    }
+}
+
+impl Input {
+    pub fn new(config: InputConfig) -> Input {
+        Input {
+            config,
+            #[cfg(all(target_os = "linux", feature = "evdev"))]
+            evdev: Default::default(),
+        }
+    }
+
+    /// This frame's controls. While `text_mode` is on, the keyboard types
+    /// instead of pressing buttons, except for the arrow keys; controllers
+    /// still apply. `time` is in seconds, for rescanning the handheld's
+    /// devices.
+    pub fn read(&mut self, time: f64, text_mode: bool) -> Frame {
+        self.read_filtered(time, text_mode, |_| {})
+    }
+
+    /// [`Input::read`], letting `filter` clear key bits (one for each of
+    /// [`crate::KEYS`]) before they are mapped, for example keys still held
+    /// from before a text field opened. In a browser the player reads the
+    /// keyboard, and `filter` is not called.
+    pub fn read_filtered(&mut self, time: f64, text_mode: bool, filter: impl FnOnce(&mut u128)) -> Frame {
+        #[cfg(target_os = "emscripten")]
+        {
+            let _ = (time, filter);
+            crate::web::set_text_mode(text_mode);
+            crate::web::frame()
+        }
+        #[cfg(not(target_os = "emscripten"))]
+        {
+            let mut raw = Raw::default();
+            let mut frame = Frame::default();
+            self.read_native(time, &mut raw, &mut frame);
+            if text_mode {
+                raw.keys &= arrows();
+            }
+            filter(&mut raw.keys);
+            frame.guide = raw.pads.iter().any(|p| p.buttons[crate::GUIDE]);
+            frame.mapped = self.config.resolve(&raw);
+            frame.keys = self.config.resolve(&Raw { keys: raw.keys, pads: Vec::new() });
+            frame.pads = self.config.resolve(&Raw { keys: 0, pads: raw.pads });
+            frame
+        }
+    }
+
+    /// Resolves a frame from state read elsewhere, such as a test or a
+    /// platform this crate has no reader for.
+    pub fn resolve(&self, raw: &Raw, presses: &Pad) -> Frame {
+        Frame { mapped: self.config.resolve(raw), presses: self.config.resolve_presses(presses), ..Frame::default() }
+    }
+
+    #[cfg(not(target_os = "emscripten"))]
+    fn read_native(&mut self, time: f64, raw: &mut Raw, frame: &mut Frame) {
+        let _ = (time, &raw, &frame);
+        // The handheld's own devices replace raylib's view of the same gamepad.
+        #[cfg(all(target_os = "linux", feature = "evdev"))]
+        let own_pads = {
+            let reading = self.evdev.poll(time);
+            raw.pads.extend(reading.pads);
+            frame.presses = self.config.resolve_presses(&reading.presses);
+            frame.extras = reading.extras;
+            frame.controllers = self.evdev.pads();
+            self.evdev.has_gamepad()
+        };
+        #[cfg(not(all(target_os = "linux", feature = "evdev")))]
+        let own_pads = false;
+        #[cfg(feature = "raylib")]
+        {
+            raw.keys = crate::raylib::keys();
+            if !own_pads {
+                for (name, pad) in crate::raylib::pads() {
+                    frame.controllers.push(name);
+                    raw.pads.push(pad);
+                }
+            }
+        }
+        let _ = own_pads;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Button;
+
+    #[test]
+    fn text_mode_keeps_only_the_arrows() {
+        let mut raw = Raw::default();
+        raw.set_key("KeyK");
+        raw.set_key("ArrowDown");
+        raw.keys &= arrows();
+        let mapped = InputConfig::default().resolve(&raw);
+        assert!(mapped.down(Button::Down) && !mapped.down(Button::A));
+    }
+
+    #[test]
+    fn a_tap_counts_as_active() {
+        let input = Input::new(InputConfig::default());
+        let mut presses = Pad::default();
+        presses.buttons[crate::position_index("east").unwrap()] = true;
+        let frame = input.resolve(&Raw::default(), &presses);
+        assert!(!frame.mapped.down(Button::A) && frame.active(Button::A));
+    }
+}

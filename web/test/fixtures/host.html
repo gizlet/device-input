@@ -1,0 +1,15 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>host</title>
+<!-- A stand-in for the gizlet.io player: it owns focus and hands the state to a sandboxed game. -->
+<iframe id="game" sandbox="allow-scripts" tabindex="-1" width="320" height="240"></iframe>
+<script type="module">
+  import { connectFrame } from "/src/index.js";
+  const iframe = document.getElementById("game");
+  iframe.src = `${location.protocol}//${location.hostname}:${location.port}/test/fixtures/guest.html`;
+  iframe.addEventListener("load", () => {
+    window.host = connectFrame(iframe);
+    document.cookie = "session=secret; Path=/";
+    window.ready = true;
+  });
+</script>

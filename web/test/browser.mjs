@@ -1,0 +1,185 @@
+// Drives a host page and a sandboxed game frame in Chromium, Firefox and
+// WebKit: keys, taps, gamepads, a changed mapping, text and isolation.
+// Run `npx playwright install chromium firefox webkit` first.
+import { createServer } from "node:http";
+import { readFile } from "node:fs/promises";
+import { extname, join, normalize } from "node:path";
+import assert from "node:assert/strict";
+import { chromium, firefox, webkit } from "playwright";
+
+const root = new URL("..", import.meta.url).pathname;
+const types = { ".js": "text/javascript", ".html": "text/html", ".json": "application/json" };
+const server = createServer(async (req, res) => {
+  const path = normalize(decodeURIComponent(new URL(req.url, "http://x").pathname));
+  try {
+    const body = await readFile(join(root, path));
+    // The game frame's origin is opaque, so its module loads are CORS requests.
+    res.writeHead(200, { "content-type": types[extname(path)] ?? "application/octet-stream", "access-control-allow-origin": "*" });
+    res.end(body);
+  } catch {
+    res.writeHead(404).end();
+  }
+}).listen(0, "127.0.0.1");
+await new Promise((r) => server.once("listening", r));
+const base = `http://127.0.0.1:${server.address().port}`;
+
+const A = 1 << 4, B = 1 << 5, SELECT = 1 << 12, START = 1 << 13, DOWN = 1 << 1;
+const only = process.argv.slice(2);
+let failed = false;
+
+for (const [name, type] of [["chromium", chromium], ["firefox", firefox], ["webkit", webkit]]) {
+  if (only.length && !only.includes(name)) continue;
+  const browser = await type.launch();
+  const page = await browser.newPage();
+  const errors = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  // A fake standard gamepad the test can press.
+  await page.addInitScript(() => {
+    window.fakePad = { buttons: Array.from({ length: 17 }, () => ({ pressed: false, value: 0 })), axes: [0, 0, 0, 0], mapping: "standard", connected: true };
+    window.padOn = false;
+    navigator.getGamepads = () => (window.padOn ? [window.fakePad] : []);
+    window.addEventListener("message", (event) => { if (event.data?.test) window.seen = event.data.test; });
+  });
+  const seen = () => page.evaluate(() => window.seen);
+  const settle = () => page.waitForTimeout(120);
+  const reset = async () => { await page.evaluate(() => document.getElementById("game").contentWindow.postMessage({ test: "reset" }, "*")); await settle(); };
+  const step = async (label, fn) => {
+    try { await fn(); console.log(`  ✔ ${label}`); } catch (e) { failed = true; console.log(`  ✘ ${label}: ${e.message}`); }
+  };
+  console.log(name);
+  await page.goto(`${base}/test/fixtures/host.html`);
+  await page.waitForFunction(() => window.ready && window.seen);
+  await page.mouse.click(600, 500);
+
+  await step("the game is hosted and isolated from cookies and storage", async () => {
+    const s = await seen();
+    assert.equal(s.hosted, true);
+    assert.match(String(s.cookie), /^(blocked|)/);
+    assert.ok(!String(s.cookie).includes("secret"));
+    assert.match(s.storage, /^blocked/);
+  });
+  await step("K holds A", async () => {
+    await page.keyboard.down("KeyK"); await settle();
+    assert.equal((await seen()).bits & A, A);
+    await page.keyboard.up("KeyK"); await settle();
+    assert.equal((await seen()).bits & A, 0);
+  });
+  await step("a tap shorter than a frame still presses", async () => {
+    await reset();
+    await page.evaluate(() => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { code: "KeyJ", key: "j", bubbles: true }));
+      window.dispatchEvent(new KeyboardEvent("keyup", { code: "KeyJ", key: "j", bubbles: true }));
+    });
+    await settle();
+    assert.equal((await seen()).presses & B, B);
+  });
+  await step("O is Select and P is Start", async () => {
+    await page.keyboard.down("KeyO"); await page.keyboard.down("KeyP"); await settle();
+    assert.equal((await seen()).bits & (SELECT | START), SELECT | START);
+    await page.keyboard.up("KeyO"); await page.keyboard.up("KeyP"); await settle();
+  });
+  await step("Escape and Tab press nothing and are not taken from the browser", async () => {
+    const prevented = await page.evaluate(() => ["Escape", "Tab"].map((code) => {
+      const e = new KeyboardEvent("keydown", { code, key: code, bubbles: true, cancelable: true });
+      window.dispatchEvent(e);
+      return e.defaultPrevented;
+    }));
+    assert.deepEqual(prevented, [false, false]);
+    await page.evaluate(() => ["Escape", "Tab"].forEach((code) => window.dispatchEvent(new KeyboardEvent("keyup", { code, key: code }))));
+    await settle();
+    assert.equal((await seen()).bits, 0);
+  });
+  await step("Ctrl and ⌘ combinations pass through", async () => {
+    const prevented = await page.evaluate(() => [{ ctrlKey: true }, { metaKey: true }].map((mod) => {
+      const e = new KeyboardEvent("keydown", { code: "KeyK", key: "k", bubbles: true, cancelable: true, ...mod });
+      window.dispatchEvent(e);
+      return e.defaultPrevented;
+    }));
+    assert.deepEqual(prevented, [false, false]);
+    await settle();
+    assert.equal((await seen()).bits & A, 0);
+  });
+  await step("Space does not scroll and presses A", async () => {
+    const prevented = await page.evaluate(() => {
+      const e = new KeyboardEvent("keydown", { code: "Space", key: " ", bubbles: true, cancelable: true });
+      window.dispatchEvent(e);
+      window.dispatchEvent(new KeyboardEvent("keyup", { code: "Space", key: " " }));
+      return e.defaultPrevented;
+    });
+    assert.equal(prevented, true);
+  });
+  await step("the gamepad's right face button is A, bottom is B, and L2 is analog", async () => {
+    await page.evaluate(() => { window.padOn = true; window.fakePad.buttons[1].pressed = true; window.fakePad.buttons[6].value = 0.75; });
+    await settle();
+    let s = await seen();
+    assert.equal(s.bits & (A | B), A);
+    assert.ok(Math.abs(s.l2 - 0.75) < 1e-6);
+    await page.evaluate(() => { window.fakePad.buttons[1].pressed = false; window.fakePad.buttons[0].pressed = true; window.fakePad.buttons[6].value = 0; });
+    await settle();
+    s = await seen();
+    assert.equal(s.bits & (A | B), B);
+    await page.evaluate(() => { window.fakePad.buttons[0].pressed = false; });
+  });
+  await step("the left stick follows the dead zone", async () => {
+    await page.evaluate(() => { window.fakePad.axes[1] = 0.1; });
+    await settle();
+    assert.deepEqual((await seen()).left, [0, 0]);
+    await page.evaluate(() => { window.fakePad.axes[1] = 1; });
+    await settle();
+    assert.ok(Math.abs((await seen()).left[1] - 1) < 1e-6);
+    await page.evaluate(() => { window.fakePad.axes[1] = 0; window.padOn = false; });
+    await settle();
+  });
+  await step("a changed mapping applies: K moved to B", async () => {
+    await page.evaluate(() => window.host.setConfig({ version: 1, keyboard: { a: ["Space", "Enter"], b: ["Backspace", "KeyJ", "KeyK"] } }));
+    await page.keyboard.down("KeyK"); await settle();
+    assert.equal((await seen()).bits & (A | B), B);
+    await page.keyboard.up("KeyK");
+    await page.keyboard.down("Enter"); await settle();
+    assert.equal((await seen()).bits & (A | B), A);
+    await page.keyboard.up("Enter");
+    await page.evaluate(() => window.host.setConfig(null));
+  });
+  await step("on-screen buttons press, and a quick tap counts", async () => {
+    await reset();
+    await page.evaluate(() => { window.host.press("touch-1", "down"); window.host.release("touch-1"); });
+    await settle();
+    assert.equal((await seen()).presses & DOWN, DOWN);
+  });
+  await step("text mode types into the game; arrows still move", async () => {
+    await reset();
+    await page.evaluate(() => document.getElementById("game").contentWindow.postMessage({ test: "text", on: true }, "*"));
+    await settle();
+    await page.keyboard.type("Hi");
+    await page.keyboard.press("Backspace");
+    await page.keyboard.down("ArrowDown"); await settle();
+    const s = await seen();
+    assert.equal(s.chars, "Hi\b");
+    assert.equal(s.bits & DOWN, DOWN);
+    await page.keyboard.up("ArrowDown");
+    await page.evaluate(() => document.getElementById("game").contentWindow.postMessage({ test: "text", on: false }, "*"));
+  });
+  await step("blurring the window releases everything", async () => {
+    await page.keyboard.down("KeyK"); await settle();
+    await page.evaluate(() => window.dispatchEvent(new Event("blur")));
+    await settle();
+    assert.equal((await seen()).bits & A, 0);
+    await page.keyboard.up("KeyK");
+  });
+  await step("on its own, the game reads the keyboard itself", async () => {
+    const solo = await browser.newPage();
+    await solo.goto(`${base}/test/fixtures/guest.html`);
+    await solo.waitForFunction(() => window.seen);
+    await solo.mouse.click(300, 300);
+    await solo.keyboard.down("KeyK");
+    await solo.waitForTimeout(120);
+    const s = await solo.evaluate(() => window.seen);
+    assert.equal(s.hosted, false);
+    assert.equal(s.bits & A, A);
+    await solo.close();
+  });
+  await step("no page errors", async () => assert.deepEqual(errors, []));
+  await browser.close();
+}
+server.close();
+process.exit(failed ? 1 : 0);

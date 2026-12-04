@@ -1,0 +1,32 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>guest</title>
+<!-- A stand-in for a game: it polls each frame and reports to the host page for the test. -->
+<script type="module">
+  import { guest } from "/src/index.js";
+  const input = guest();
+  let cookie;
+  try { cookie = document.cookie; } catch (error) { cookie = `blocked: ${error.name}`; }
+  let storage;
+  try { localStorage.getItem("x"); storage = "available"; } catch (error) { storage = `blocked: ${error.name}`; }
+  const seen = { presses: 0, chars: "" };
+  window.seen = seen;
+  function frame() {
+    const s = input.poll();
+    seen.bits = s.bits;
+    seen.presses |= s.pressBits;
+    seen.left = s.left;
+    seen.l2 = s.l2;
+    seen.hosted = s.hosted;
+    for (let c = input.nextChar(); c; c = input.nextChar()) seen.chars += c;
+    seen.cookie = cookie;
+    seen.storage = storage;
+    if (s.hosted) parent.postMessage({ test: seen }, "*");
+    requestAnimationFrame(frame);
+  }
+  frame();
+  window.addEventListener("message", (event) => {
+    if (event.data?.test === "text") input.setTextMode(event.data.on);
+    if (event.data?.test === "reset") { seen.presses = 0; seen.chars = ""; }
+  });
+</script>
