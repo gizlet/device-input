@@ -80,3 +80,25 @@ jobs:
       - run: npx playwright install --with-deps ${{ matrix.browser }}
       - name: Host and sandboxed game in the browser
         run: node test/browser.mjs ${{ matrix.browser }}
+
+  dart:
+    name: Dart (Flutter, VM and Chrome)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: dart
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - uses: subosito/flutter-action@fd55f4c5af5b953cc57a2be44cb082c8f6635e8e
+        with:
+          flutter-version: 3.50.1
+          channel: stable
+      - run: flutter pub get
+      - run: flutter analyze
+      - run: flutter test
+      - run: flutter test --platform chrome

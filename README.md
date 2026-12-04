@@ -7,6 +7,7 @@ The one place that decides which key or controller button is which Gizlet button
 | [`spec/`](spec/) | The rules as data: names, defaults, reserved keys, and the cases every implementation must pass | Both implementations' tests |
 | [`rust/`](rust/) | The crate `gizlet-device-input`: the rules, plus readers for raylib, the handheld's evdev devices and the browser | rayui and Rust apps |
 | [`web/`](web/) | The ES module `gizlet-input`: the rules, the player's host side and the game's side | gizlet.io, web packages |
+| [`dart/`](dart/) | The Flutter package `gizlet_device_input`: the Gizlet buttons from flutter_gizlet's runner or the gizlet.io player, as a stream and as intents. It implements no rules | Flutter apps |
 
 The rules have two implementations, Rust and JavaScript, and both run [`spec/cases.json`](spec/cases.json) in CI. Change a rule by changing `spec/` and both implementations in one pull request.
 
@@ -117,6 +118,16 @@ The module is served from `https://gizlet.io/sdk/input/1.js` (the latest 1.x) an
 
 **Saves.** A sandboxed game frame has no `localStorage`, so the player keeps each game's saves: `guest().storage` has `getItem`, `setItem` and `removeItem`, filled from the player once `guest().ready` resolves. A page running on its own reads and writes its own `localStorage` through the same calls. `connectFrame(iframe, { storage: { load, save } })` decides where the player keeps them; one game gets at most two million characters.
 
+## Flutter
+
+```yaml
+dependencies:
+  gizlet_device_input:
+    git: { url: https://github.com/gizlet/device-input, ref: v1.3.0, path: dart }
+```
+
+Wrap the app in `GizletInputScope`: each Gizlet button press becomes a `GizletButtonIntent` at the focused widget, and unhandled, the D-pad moves the focus and A activates, so a Flutter UI built for focus works with Gizlet's controls. `onState` and `GizletInput.instance.states` give the sticks and triggers. On Gizlet OS the states come from flutter_gizlet's runner on the event channel `gizlet/input` (maps with `buttons`, `presses`, `sticks`, `raw`, `triggers`, `active`, as the web module's messages); in a browser, from gizlet-input's `guest()`, which the page must load before the app starts.
+
 ## Development
 
 ```sh
@@ -126,6 +137,7 @@ node scripts/spec.mjs           # regenerate src/spec.js after changing spec/
 npm test                        # the rules in Node
 npx playwright install chromium firefox webkit
 npm run test:browser            # host and sandboxed game in three browsers
+cd dart && flutter test && flutter test --platform chrome
 ```
 
 Releases are tags, `v1.0.0` and on; the tag versions the crate and the web module together.
