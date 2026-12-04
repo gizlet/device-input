@@ -6,6 +6,9 @@ import {
   BUTTONS, bits, defaultConfig, emptyPad, isReserved, KEYS, parseConfig, positionIndex, resolve, swapAB, TARGETS,
 } from "./rules.js";
 
+// L2's bit; R2's is the next (the Gizlet buttons' order, spec/names.json).
+const L2_BIT = 10;
+
 export const PROTOCOL = "gizlet-input/v1";
 /** The most characters of saves the player keeps for one game. */
 export const MAX_SAVES = 2_000_000;
@@ -93,7 +96,8 @@ export function createHost({ config, swapAB: swap = false, target = globalThis, 
       presses,
       sticks: mapped.sticks.flat(),
       raw: mapped.raw.flat(),
-      triggers: mapped.triggers,
+      // An on-screen L2 or R2 held is a trigger pulled all the way.
+      triggers: mapped.triggers.map((v, i) => (touchBits >> (L2_BIT + i)) & 1 ? 1 : v),
       active: isActive(),
     };
     const key = JSON.stringify({ ...current, presses: 0 });
