@@ -163,7 +163,17 @@ for (const [name, type] of [["chromium", chromium], ["firefox", firefox], ["webk
     await page.keyboard.up("ArrowDown");
     await page.evaluate(() => document.getElementById("game").contentWindow.postMessage({ test: "text", on: false }, "*"));
   });
-  await step("blurring the window releases everything", async () => {
+  await step("the game sees whether the player is in front, though its frame never has the focus", async () => {
+    await page.evaluate(() => window.focus());
+    await settle();
+    assert.equal((await seen()).active, true);
+    await page.evaluate(() => { Object.defineProperty(document, "hidden", { value: true, configurable: true }); });
+    await page.waitForTimeout(250);
+    assert.equal((await seen()).active, false);
+    await page.evaluate(() => { delete document.hidden; });
+    await settle();
+  });
+    await step("blurring the window releases everything", async () => {
     await page.keyboard.down("KeyK"); await settle();
     await page.evaluate(() => window.dispatchEvent(new Event("blur")));
     await settle();
