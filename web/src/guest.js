@@ -11,6 +11,10 @@ import { fromBits } from "./rules.js";
  *   rightRaw, l2, r2, hosted }`; `presses` holds the buttons pressed since
  *   the previous poll, including ones released again.
  * - `setTextMode(on)`, `nextChar()`: typing for name fields and the like.
+ * - `storage`: `getItem`, `setItem`, `removeItem` and `keys()`, like
+ *   `localStorage`. The game frame in the player has no storage of its own;
+ *   the player keeps the game's saves and hands them over at the start.
+ *   Wait for `ready` before reading them.
  *
  * It is also stored as `globalThis.gizletInput`, where the emscripten
  * library finds it.
@@ -27,6 +31,9 @@ export function guest({ target } = {}) {
   const text = [];
   const hosted = globalThis.parent && globalThis.parent !== globalThis;
   let local = null;
+  let saves = new Map();
+  let resolveReady;
+  const ready = new Promise((resolve) => { resolveReady = resolve; });
 
   function receive(next) {
     state = next;
@@ -38,14 +45,41 @@ export function guest({ target } = {}) {
       if (event.source !== globalThis.parent || event.data?.protocol !== PROTOCOL) return;
       if (event.data.state) receive(event.data.state);
       if (event.data.text) text.push(...event.data.text);
+      if (event.data.saves && typeof event.data.saves === "object") {
+        saves = new Map(Object.entries(event.data.saves).filter(([, v]) => typeof v === "string"));
+        resolveReady();
+      }
     });
     globalThis.parent.postMessage({ protocol: PROTOCOL, hello: true }, "*");
   } else {
     local = createHost({ target: target ?? globalThis, onState: receive, onText: (chars) => text.push(...chars) });
+    resolveReady();
   }
+
+  const save = (key, value) => {
+    if (hosted) {
+      globalThis.parent.postMessage({ protocol: PROTOCOL, save: { key, value } }, "*");
+    } else {
+      try {
+        if (value === null) globalThis.localStorage.removeItem(key);
+        else globalThis.localStorage.setItem(key, value);
+      } catch { /* no storage: the save lasts until the page closes */ }
+    }
+  };
+  const storage = {
+    getItem(key) {
+      if (hosted) return saves.get(String(key)) ?? null;
+      try { return globalThis.localStorage.getItem(String(key)); } catch { return saves.get(String(key)) ?? null; }
+    },
+    setItem(key, value) { key = String(key); value = String(value); saves.set(key, value); save(key, value); },
+    removeItem(key) { key = String(key); saves.delete(key); save(key, null); },
+    keys() { return [...saves.keys()]; },
+  };
 
   const handle = {
     hosted: !!hosted,
+    ready,
+    storage,
     poll() {
       const pressBits = presses;
       presses = 0;

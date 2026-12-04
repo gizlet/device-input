@@ -58,7 +58,11 @@ for (const [name, type] of [["chromium", chromium], ["firefox", firefox], ["webk
     assert.ok(!String(s.cookie).includes("secret"));
     assert.match(s.storage, /^blocked/);
   });
-  await step("K holds A", async () => {
+  await step("the player hands the game its saves and keeps what it writes", async () => {
+    assert.equal((await seen()).restored, "level 3");
+    assert.deepEqual(await page.evaluate(() => window.saved), { "game.progress": "level 3", "game.best": "42" });
+  });
+    await step("K holds A", async () => {
     await page.keyboard.down("KeyK"); await settle();
     assert.equal((await seen()).bits & A, A);
     await page.keyboard.up("KeyK"); await settle();

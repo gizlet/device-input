@@ -7,6 +7,8 @@ import {
 } from "./rules.js";
 
 export const PROTOCOL = "gizlet-input/v1";
+/** The most characters of saves the player keeps for one game. */
+export const MAX_SAVES = 2_000_000;
 
 /** W3C standard gamepad button indexes, as positions. */
 const STANDARD = [
@@ -161,9 +163,13 @@ export function createHost({ config, swapAB: swap = false, target = globalThis, 
 
 /**
  * Connects a host to a game iframe: each state goes to the frame, and the
- * frame's requests (text mode) come back. The frame is sandboxed without
- * allow-same-origin, so its origin is opaque and messages use "*"; only
- * messages from the frame's own window are accepted.
+ * frame's requests (text mode, saves) come back. The frame is sandboxed
+ * without allow-same-origin, so its origin is opaque and messages use "*";
+ * only messages from the frame's own window are accepted.
+ *
+ * `storage`: the game's saves, `{ load() -> { key: value }, save(key, value
+ * or null) }`. The frame gets them when it starts. At most `MAX_SAVES`
+ * characters are kept.
  */
 export function connectFrame(iframe, options = {}) {
   const post = (message) => iframe.contentWindow?.postMessage({ protocol: PROTOCOL, ...message }, "*");
@@ -172,10 +178,25 @@ export function connectFrame(iframe, options = {}) {
     onState(state) { post({ state }); options.onState?.(state); },
     onText(text) { post({ text }); },
   });
+  const storage = options.storage;
+  let saves = {};
   function onMessage(event) {
     if (event.source !== iframe.contentWindow || event.data?.protocol !== PROTOCOL) return;
     if ("textMode" in event.data) host.setTextMode(event.data.textMode);
-    if (event.data.hello) post({ state: host.state() });
+    if (event.data.hello) {
+      saves = { ...(storage?.load() ?? {}) };
+      post({ state: host.state(), saves });
+    }
+    const change = event.data.save;
+    if (change && typeof change.key === "string" && (typeof change.value === "string" || change.value === null)) {
+      const next = { ...saves };
+      if (change.value === null) delete next[change.key];
+      else next[change.key] = change.value;
+      const size = Object.entries(next).reduce((n, [k, v]) => n + k.length + v.length, 0);
+      if (size > MAX_SAVES) return;
+      saves = next;
+      storage?.save(change.key, change.value);
+    }
   }
   globalThis.addEventListener("message", onMessage);
   const stop = host.stop;
