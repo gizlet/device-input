@@ -1,0 +1,110 @@
+/* gizlet-device-input's C ABI: the Gizlet buttons from the keyboard,
+ * controllers and the handheld's own devices, following the player's mapping.
+ *
+ * Build the static library from a checkout of gizlet/device-input:
+ *
+ *   cargo rustc --release --features capi,evdev --crate-type staticlib
+ *
+ * and link target/release/libgizlet_device_input.a (plus -lpthread -ldl -lm on
+ * Linux). The rules are in spec/; see README.md. */
+#ifndef GIZLET_DEVICE_INPUT_H
+#define GIZLET_DEVICE_INPUT_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* The Gizlet buttons, as bit numbers in gizlet_input_state.buttons. */
+enum gizlet_input_button {
+  GIZLET_INPUT_UP,
+  GIZLET_INPUT_DOWN,
+  GIZLET_INPUT_LEFT,
+  GIZLET_INPUT_RIGHT,
+  GIZLET_INPUT_A,
+  GIZLET_INPUT_B,
+  GIZLET_INPUT_X,
+  GIZLET_INPUT_Y,
+  GIZLET_INPUT_L1,
+  GIZLET_INPUT_R1,
+  GIZLET_INPUT_L2,
+  GIZLET_INPUT_R2,
+  GIZLET_INPUT_SELECT,
+  GIZLET_INPUT_START,
+  GIZLET_INPUT_L3,
+  GIZLET_INPUT_R3,
+  GIZLET_INPUT_BUTTONS
+};
+
+/* Bit numbers in the extras_* fields. Only Gizlet OS's devices report them. */
+enum gizlet_input_extra {
+  GIZLET_INPUT_VOLUME_UP,
+  GIZLET_INPUT_VOLUME_DOWN,
+  GIZLET_INPUT_POWER
+};
+
+/* One frame of controls. */
+typedef struct gizlet_input_state {
+  uint32_t buttons;      /* held: bit n for gizlet_input_button n */
+  uint32_t presses;      /* pressed since the previous read, even if released again */
+  float sticks[4];       /* left x, left y, right x, right y past the dead zones; right and down positive */
+  float raw[4];          /* the same before the dead zones */
+  float triggers[2];     /* L2, R2 in 0..1 */
+  uint8_t extras_held;   /* volume and power keys the app may act on */
+  uint8_t extras_presses;
+  uint8_t extras_system; /* held and already handled by the system: to show only */
+  uint8_t guide;         /* a controller's guide button; never a Gizlet button */
+} gizlet_input_state;
+
+/* One controller, for gizlet_input_resolve. buttons by SDL position (see
+ * gizlet_input_position_index: south, east, west, north, back, guide, start,
+ * left_stick, right_stick, left_shoulder, right_shoulder, dpad_up, dpad_down,
+ * dpad_left, dpad_right; the two trigger entries are unused), non-zero is
+ * down. axes: left x, left y, right x, right y in -1..1, right and down
+ * positive, then the left and right triggers in 0..1. */
+typedef struct gizlet_input_pad {
+  uint8_t buttons[17];
+  float axes[6];
+} gizlet_input_pad;
+
+typedef struct gizlet_input gizlet_input;
+
+/* The mapping the Launcher passed in GIZLET_INPUT_CONFIG, or the defaults,
+ * with GIZLET_SWAP_AB applied. */
+gizlet_input *gizlet_input_new(void);
+
+/* The mapping in json (an input.json text), or the defaults when json is NULL.
+ * swap_ab applies only to the defaults: a mapping already decides A and B. */
+gizlet_input *gizlet_input_new_mapping(const char *json, int swap_ab);
+
+void gizlet_input_free(gizlet_input *input);
+
+/* Reads this frame with the readers the library was built with: the
+ * handheld's devices (feature evdev), the keyboard and gamepads (raylib).
+ * While text_mode is non-zero the keyboard types instead, except the arrows.
+ * time is in seconds. */
+void gizlet_input_read(gizlet_input *input, double time, int text_mode, gizlet_input_state *out);
+
+/* Maps state the program read itself: keys held (bit gizlet_input_key_index
+ * of each, split into two 64-bit halves), count controllers, and presses, the
+ * controller buttons pressed since the previous call, or NULL. */
+void gizlet_input_resolve(const gizlet_input *input, uint64_t keys_low, uint64_t keys_high,
+                          const gizlet_input_pad *pads, size_t count, const gizlet_input_pad *presses,
+                          gizlet_input_state *out);
+
+/* A key's bit by its KeyboardEvent.code name ("KeyK", "Enter", "ArrowUp"), or -1. */
+int gizlet_input_key_index(const char *name);
+
+/* A controller button's index in gizlet_input_pad.buttons by position name, or -1. */
+int gizlet_input_position_index(const char *name);
+
+/* The library's version, such as "1.4.0". */
+const char *gizlet_input_version(void);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif

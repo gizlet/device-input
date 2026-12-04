@@ -13,10 +13,14 @@
 //!   `evdev` feature the handheld's own devices on Gizlet OS. [`Input`] puts
 //!   the readers together; in a browser it takes the state the gizlet.io
 //!   player computed instead.
+//! - The `capi` feature exports the same as a C ABI, declared in
+//!   `rust/include/gizlet_device_input.h`.
 
 use serde_json::{Map, Value};
 use std::sync::OnceLock;
 
+#[cfg(feature = "capi")]
+pub mod capi;
 #[cfg(all(target_os = "linux", feature = "evdev"))]
 pub mod evdev;
 mod input;
@@ -103,6 +107,11 @@ impl Button {
     /// The button's name in the configuration, such as `"a"` or `"select"`.
     pub fn name(self) -> &'static str {
         TARGETS[self as usize]
+    }
+
+    /// The button's bit in [`Mapped::bits`].
+    pub fn bit(self) -> u32 {
+        1 << self as u32
     }
 }
 

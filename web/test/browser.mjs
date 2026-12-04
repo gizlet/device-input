@@ -103,6 +103,14 @@ for (const [name, type] of [["chromium", chromium], ["firefox", firefox], ["webk
     await settle();
     assert.equal((await seen()).bits & A, 0);
   });
+  await step("a key released while Ctrl is held is released", async () => {
+    await page.keyboard.down("KeyK"); await settle();
+    assert.equal((await seen()).bits & A, A);
+    await page.keyboard.down("Control");
+    await page.keyboard.up("KeyK");
+    await page.keyboard.up("Control"); await settle();
+    assert.equal((await seen()).bits & A, 0);
+  });
   await step("Space does not scroll and presses A", async () => {
     const prevented = await page.evaluate(() => {
       const e = new KeyboardEvent("keydown", { code: "Space", key: " ", bubbles: true, cancelable: true });

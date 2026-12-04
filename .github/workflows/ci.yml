@@ -39,13 +39,22 @@ jobs:
       - name: Test the rules (spec/cases.json) and the evdev reader
         shell: bash
         run: |
-          features=""
-          if [ "$RUNNER_OS" = Linux ]; then features="--features evdev"; fi
+          features="--features capi"
+          if [ "$RUNNER_OS" = Linux ]; then features="--features capi,evdev"; fi
           cargo test --locked $features
-      - run: cargo clippy --locked --all-targets --features raylib -- -D warnings
+      - run: cargo clippy --locked --all-targets --features raylib,capi -- -D warnings
+      - name: The C ABI from C
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          features=capi libs=""
+          if [ "$RUNNER_OS" = Linux ]; then features=capi,evdev libs="-lpthread -ldl -lm"; fi
+          cargo rustc --locked --features "$features" --crate-type staticlib
+          cc -Wall -Wextra -Werror -std=c99 -Irust/include rust/tests/capi.c target/debug/libgizlet_device_input.a $libs -o target/capi-test
+          target/capi-test
       - name: Linux with both readers, as on Gizlet OS
         if: runner.os == 'Linux'
-        run: cargo clippy --locked --all-targets --features raylib,evdev -- -D warnings
+        run: cargo clippy --locked --all-targets --features raylib,evdev,capi -- -D warnings
       - name: The browser build compiles
         if: runner.os == 'Linux' && runner.arch == 'X64'
         run: |
