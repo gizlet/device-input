@@ -124,7 +124,15 @@ for (const [name, type] of [["chromium", chromium], ["firefox", firefox], ["webk
     assert.equal(s.bits & (A | B), B);
     await page.evaluate(() => { window.fakePad.buttons[0].pressed = false; });
   });
-  await step("the left stick follows the dead zone", async () => {
+  await step("pulling a trigger is a press", async () => {
+    await reset();
+    await page.evaluate(() => { window.padOn = true; window.fakePad.buttons[7].value = 1; });
+    await settle();
+    assert.equal((await seen()).presses & (1 << 11), 1 << 11);
+    await page.evaluate(() => { window.fakePad.buttons[7].value = 0; window.padOn = false; });
+    await settle();
+  });
+    await step("the left stick follows the dead zone", async () => {
     await page.evaluate(() => { window.fakePad.axes[1] = 0.1; });
     await settle();
     assert.deepEqual((await seen()).left, [0, 0]);
