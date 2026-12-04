@@ -1,0 +1,127 @@
+# Gizlet device input
+
+The one place that decides which key or controller button is which Gizlet button. Every Gizlet app, on a Gizlet OS handheld, on macOS and Windows through the Launchers, and in a browser through the gizlet.io player, reads its controls through this repository, so a player who changes the mapping once changes it for every app.
+
+| Part | What it is | Used by |
+| --- | --- | --- |
+| [`spec/`](spec/) | The rules as data: names, defaults, reserved keys, and the cases every implementation must pass | Both implementations' tests |
+| [`rust/`](rust/) | The crate `gizlet-device-input`: the rules, plus readers for raylib, the handheld's evdev devices and the browser | rayui and Rust apps |
+| [`web/`](web/) | The ES module `gizlet-input`: the rules, the player's host side and the game's side | gizlet.io, web packages |
+
+The rules have two implementations, Rust and JavaScript, and both run [`spec/cases.json`](spec/cases.json) in CI. Change a rule by changing `spec/` and both implementations in one pull request.
+
+## Gizlet controls
+
+| Control | Names | Values |
+| --- | --- | --- |
+| D-pad | `up`, `down`, `left`, `right` | Pressed or not |
+| Face buttons, by position: A right, B bottom, X top, Y left | `a`, `b`, `x`, `y` | Pressed or not |
+| Shoulders | `l1`, `r1` | Pressed or not |
+| Triggers | `l2`, `r2` | 0 to 1; pressed from 0.5 |
+| Select, Start | `select`, `start` | Pressed or not |
+| Stick clicks | `l3`, `r3` | Pressed or not |
+| Sticks | `left_stick_up` … `right_stick_right` (keyboard only) | x and y from -1 to 1, right and down positive |
+
+Buttons are numbered in this order, `up` = 0 to `r3` = 15, wherever they are passed as bits.
+
+## Defaults
+
+| Gizlet control | Keys | Controller position |
+| --- | --- | --- |
+| D-pad | Arrows, W A S D | D-pad |
+| A | Space, Enter, K | `east` |
+| B | Backspace, J | `south` |
+| X / Y | I / U | `north` / `west` |
+| L1 / R1 | Q / E | `left_shoulder` / `right_shoulder` |
+| L2 / R2 | Z / C | `left_trigger` / `right_trigger` |
+| Select | O | `back` |
+| Start | P | `start` |
+| L3 / R3 | — | `left_stick` / `right_stick` |
+| Right stick up / down | R / F | Right stick |
+| Left stick | — | Left stick |
+
+Dead zones: 0.2 for the left stick, 0.18 for the right. The `guide` button is never mapped by default; systems use it to leave an app.
+
+**Reserved keys** ([`spec/reserved.json`](spec/reserved.json)): Escape, Tab, F1–F12, Shift, Control, Alt and Meta. They belong to the browser and the system: Escape leaves full screen, Tab moves focus. No Gizlet button may use them, defaults included. Settings pages and Launchers refuse to bind them; a file that lists them has them dropped, and a target whose listed keys were all reserved keeps its defaults. Readers leave keys pressed with Control, Alt or Meta to the browser and the system.
+
+## The configuration file
+
+A Launcher passes the player's mapping in `GIZLET_INPUT_CONFIG`, the absolute path of a UTF-8 JSON file; gizlet.io keeps the same document in the player's account. An empty or missing value means the defaults.
+
+```json
+{
+  "version": 1,
+  "keyboard": { "a": ["Space", "Enter"], "b": ["Backspace", "KeyJ", "KeyK"] },
+  "gamepad": { "a": ["east"], "b": ["south"] },
+  "sticks": { "left": { "deadzone": 0.35 }, "right": { "deadzone": 0.18 } }
+}
+```
+
+- A file whose top level is not an object with `"version": 1`, or that cannot be read or parsed, is ignored: the defaults apply.
+- `keyboard` maps each control to a list of keys; `gamepad` maps each Gizlet button to a list of positions. A listed target replaces its defaults; a target left out, or not a list, keeps them; an empty list leaves it unbound. Unknown names, targets and fields are ignored.
+- A key or position listed under two targets presses both.
+- Dead zones below 0 count as 0, above 0.9 as 0.9.
+
+Keys are named by their W3C `KeyboardEvent.code` ([`spec/names.json`](spec/names.json)), so a key is found by its place on a US keyboard whatever the layout. Controller buttons are named by position after SDL 3: `south`, `east`, `west`, `north`, `back`, `guide`, `start`, `left_stick`, `right_stick`, `left_shoulder`, `right_shoulder`, `dpad_up`, `dpad_down`, `dpad_left`, `dpad_right`, `left_trigger`, `right_trigger`. The W3C standard gamepad's buttons 0–3 are `south`, `east`, `west`, `north`.
+
+## The rules
+
+Each frame:
+
+1. **Controllers.** Read every connected controller as a standard gamepad by position. Combine them: a button is down when it is down on any, and each axis takes the value furthest from zero.
+2. **Buttons.** A Gizlet button's value is the largest of 1 for each of its keys held, 1 for each of its controller buttons down, and the trigger's value for each trigger listed. It is pressed at 0.5 or more. L2 and R2 report that value.
+3. **Sticks.** When a stick's direction keys are held, the stick is x = right − left and y = down − up, without a dead zone. Otherwise it is the combined controller stick past the dead zone `d`: zero when its length `m ≤ d`, else scaled by min((m − d) / (1 − d), 1) / m.
+4. **A/B.** `GIZLET_SWAP_AB=1`, Gizlet OS's setting, trades the controllers' `east` and `south` in the mapping. The keyboard keeps its keys, and a mapping from a file is left alone, since it already decides A and B.
+5. **Text.** While the app takes text, the keyboard types instead, except the arrows; controllers still apply.
+
+## Rust
+
+```toml
+[dependencies]
+gizlet-device-input = { git = "https://github.com/gizlet/device-input", tag = "v1.0.0", features = ["raylib"] }
+```
+
+Features: `raylib` reads the keyboard and raylib's gamepads; `evdev` reads the handheld's own devices on Linux (Gizlet OS), which then replace raylib's view of the same gamepad, and reports the volume and power keys apart.
+
+```rust
+use gizlet_device_input::{Button, Input};
+
+let mut input = Input::default(); // GIZLET_INPUT_CONFIG, the defaults, GIZLET_SWAP_AB
+loop {
+    let frame = input.read(time, text_mode);
+    if frame.active(Button::A) { /* held, or tapped since the last frame */ }
+    let (x, y) = frame.mapped.sticks[0];
+}
+```
+
+On `wasm32-unknown-emscripten` the same `Input::read` takes the state the gizlet.io player computed: link [`web/src/emscripten.js`](web/src/emscripten.js) with `--js-library` and load the web module on the page (below). Typed text comes from `gizlet_device_input::web::text()`.
+
+## Web
+
+The module is served from `https://gizlet.io/sdk/input/1.js` (the latest 1.x) and `https://gizlet.io/sdk/input/<version>/index.js`.
+
+**The game side**, in the page of a web package:
+
+```html
+<script type="module">
+  import { guest } from "https://gizlet.io/sdk/input/1.js";
+  guest(); // also globalThis.gizletInput, for the emscripten library
+</script>
+```
+
+`guest().poll()` returns the buttons held, the buttons pressed since the previous poll, the sticks and the triggers. Inside the gizlet.io player the game gets them from the player page; opened on its own, as in a local build, the page reads the controls itself with the defaults.
+
+**The host side**, in the gizlet.io player: `connectFrame(iframe, { config })` reads the keyboard, the Gamepad API and on-screen buttons (`press(source, button)`, `release(source)`), and posts each frame's state to the game frame. The game frame is `sandbox="allow-scripts"` without `allow-same-origin`, so it has an opaque origin: it cannot reach the player's cookies or storage, and the files it loads need `Access-Control-Allow-Origin: *`. Focus stays on the player page.
+
+## Development
+
+```sh
+cargo test                      # the rules and the readers
+cd web && npm ci
+node scripts/spec.mjs           # regenerate src/spec.js after changing spec/
+npm test                        # the rules in Node
+npx playwright install chromium firefox webkit
+npm run test:browser            # host and sandboxed game in three browsers
+```
+
+Releases are tags, `v1.0.0` and on; the tag versions the crate and the web module together.

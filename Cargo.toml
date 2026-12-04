@@ -1,0 +1,26 @@
+[package]
+name = "gizlet-device-input"
+version = "1.0.0"
+description = "Gizlet's keyboard and controller mapping: the Gizlet buttons from the keyboard, controllers and the handheld's own devices"
+edition = "2021"
+license = "MIT"
+rust-version = "1.88"
+repository = "https://github.com/gizlet/device-input"
+include = ["/rust/src/**", "/spec/*.json", "/LICENSE", "/README.md"]
+
+[lib]
+name = "gizlet_device_input"
+path = "rust/src/lib.rs"
+
+[features]
+# Read the keyboard and gamepads through raylib.
+raylib = ["dep:raylib-sys"]
+# Read the handheld's own devices from /dev/input on Linux (Gizlet OS).
+evdev = ["dep:libc"]
+
+[dependencies]
+serde_json = "1"
+raylib-sys = { version = "6.0", optional = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = { version = "0.2", optional = true }

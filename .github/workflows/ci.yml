@@ -1,0 +1,82 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  rust:
+    name: Rust (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-26, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - name: Install raylib build prerequisites
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends build-essential cmake libclang-dev \
+            libgl1-mesa-dev libx11-dev libxcursor-dev libxi-dev libxinerama-dev libxrandr-dev libasound2-dev
+      - name: Point bindgen at LLVM
+        if: runner.os == 'Windows'
+        shell: bash
+        run: echo 'LIBCLANG_PATH=C:\Program Files\LLVM\bin' >> "$GITHUB_ENV"
+      - run: cargo fmt --check
+        if: runner.os == 'Linux'
+      - name: Test the rules (spec/cases.json) and the evdev reader
+        shell: bash
+        run: |
+          features=""
+          if [ "$RUNNER_OS" = Linux ]; then features="--features evdev"; fi
+          cargo test --locked $features
+      - run: cargo clippy --locked --all-targets --features raylib -- -D warnings
+      - name: Linux with both readers, as on Gizlet OS
+        if: runner.os == 'Linux'
+        run: cargo clippy --locked --all-targets --features raylib,evdev -- -D warnings
+      - name: The browser build compiles
+        if: runner.os == 'Linux' && runner.arch == 'X64'
+        run: |
+          rustup target add wasm32-unknown-emscripten
+          cargo check --locked --target wasm32-unknown-emscripten
+
+  web:
+    name: JavaScript (${{ matrix.browser }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { browser: chromium, os: ubuntu-24.04 }
+          - { browser: firefox, os: ubuntu-24.04 }
+          - { browser: webkit, os: macos-26 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - name: spec.js matches spec/
+        run: node scripts/spec.mjs && git diff --exit-code -- src/spec.js
+      - run: npm ci
+      - name: The rules (spec/cases.json)
+        run: node --test test/cases.test.mjs
+      - run: npx playwright install --with-deps ${{ matrix.browser }}
+      - name: Host and sandboxed game in the browser
+        run: node test/browser.mjs ${{ matrix.browser }}
