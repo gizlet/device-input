@@ -5,7 +5,7 @@ The one place that decides which key or controller button is which Gizlet button
 | Part | What it is | Used by |
 | --- | --- | --- |
 | [`spec/`](spec/) | The rules as data: names, defaults, reserved keys, and the cases every implementation must pass | Both implementations' tests |
-| [`rust/`](rust/) | The crate `gizlet-device-input`: the rules, plus readers for raylib, the handheld's evdev devices and the browser | rayui and Rust apps |
+| [`rust/`](rust/) | The crate `gizlet-device-input`: the rules, plus readers for raylib, the handheld's evdev devices and the browser, and a C ABI ([`rust/include/gizlet_device_input.h`](rust/include/gizlet_device_input.h)) | rayui, Rust apps, C programs and the Flutter runner on Gizlet OS |
 | [`web/`](web/) | The ES module `gizlet-input`: the rules, the player's host side and the game's side | gizlet.io, web packages |
 | [`dart/`](dart/) | The Flutter package `gizlet_device_input`: the Gizlet buttons from flutter_gizlet's runner or the gizlet.io player, as a stream and as intents. It implements no rules | Flutter apps |
 
@@ -79,7 +79,7 @@ Each frame:
 
 ```toml
 [dependencies]
-gizlet-device-input = { git = "https://github.com/gizlet/device-input", tag = "v1.0.0", features = ["raylib"] }
+gizlet-device-input = { git = "https://github.com/gizlet/device-input", tag = "v1.4.0", features = ["raylib"] }
 ```
 
 Features: `raylib` reads the keyboard and raylib's gamepads; `evdev` reads the handheld's own devices on Linux (Gizlet OS), which then replace raylib's view of the same gamepad, and reports the volume and power keys apart.
@@ -96,6 +96,25 @@ loop {
 ```
 
 On `wasm32-unknown-emscripten` the same `Input::read` takes the state the gizlet.io player computed: link [`web/src/emscripten.js`](web/src/emscripten.js) with `--js-library` and load the web module on the page (below). Typed text comes from `gizlet_device_input::web::text()`.
+
+## C
+
+```sh
+cargo rustc --release --features capi,evdev --crate-type staticlib
+cc app.c -Irust/include target/release/libgizlet_device_input.a -lpthread -ldl -lm
+```
+
+```c
+#include "gizlet_device_input.h"
+
+gizlet_input *input = gizlet_input_new(); /* GIZLET_INPUT_CONFIG, the defaults, GIZLET_SWAP_AB */
+gizlet_input_state state;
+gizlet_input_read(input, seconds, 0, &state); /* with evdev: the handheld's devices */
+if (state.buttons & 1u << GIZLET_INPUT_A || state.presses & 1u << GIZLET_INPUT_A) { /* ... */ }
+gizlet_input_free(input);
+```
+
+A program that reads its own devices passes their state to `gizlet_input_resolve` instead: the keys held as bits (`gizlet_input_key_index`) and its controllers as `gizlet_input_pad`s, by SDL position (`gizlet_input_position_index`). [`rust/tests/capi.c`](rust/tests/capi.c) uses each call.
 
 ## Web
 
@@ -123,7 +142,7 @@ The module is served from `https://gizlet.io/sdk/input/1.js` (the latest 1.x) an
 ```yaml
 dependencies:
   gizlet_device_input:
-    git: { url: https://github.com/gizlet/device-input, ref: v1.3.0, path: dart }
+    git: { url: https://github.com/gizlet/device-input, ref: v1.4.0, path: dart }
 ```
 
 Wrap the app in `GizletInputScope`: each Gizlet button press becomes a `GizletButtonIntent` at the focused widget, and unhandled, the D-pad moves the focus and A activates, so a Flutter UI built for focus works with Gizlet's controls. `onState` and `GizletInput.instance.states` give the sticks and triggers. On Gizlet OS the states come from flutter_gizlet's runner on the event channel `gizlet/input` (maps with `buttons`, `presses`, `sticks`, `raw`, `triggers`, `active`, as the web module's messages); in a browser, from gizlet-input's `guest()`, which the page must load before the app starts.
@@ -131,7 +150,7 @@ Wrap the app in `GizletInputScope`: each Gizlet button press becomes a `GizletBu
 ## Development
 
 ```sh
-cargo test                      # the rules and the readers
+cargo test --features capi      # the rules, the readers and the C ABI
 cd web && npm ci
 node scripts/spec.mjs           # regenerate src/spec.js after changing spec/
 npm test                        # the rules in Node
