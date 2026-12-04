@@ -39,6 +39,9 @@ pub struct Frame {
     /// lost. Only readers that see such taps report them.
     pub presses: [bool; BUTTONS],
     pub extras: Extras,
+    /// A controller's guide (home) button is down. It is never a Gizlet
+    /// button; systems use it to leave an app.
+    pub guide: bool,
     /// The connected controllers' names.
     pub controllers: Vec<String>,
 }
@@ -86,11 +89,19 @@ impl Input {
     /// still apply. `time` is in seconds, for rescanning the handheld's
     /// devices.
     pub fn read(&mut self, time: f64, text_mode: bool) -> Frame {
+        self.read_filtered(time, text_mode, |_| {})
+    }
+
+    /// [`Input::read`], letting `filter` clear key bits (one for each of
+    /// [`crate::KEYS`]) before they are mapped, for example keys still held
+    /// from before a text field opened. In a browser the player reads the
+    /// keyboard, and `filter` is not called.
+    pub fn read_filtered(&mut self, time: f64, text_mode: bool, filter: impl FnOnce(&mut u128)) -> Frame {
         #[cfg(target_os = "emscripten")]
         {
-            let _ = time;
+            let _ = (time, filter);
             crate::web::set_text_mode(text_mode);
-            return crate::web::frame();
+            crate::web::frame()
         }
         #[cfg(not(target_os = "emscripten"))]
         {
@@ -100,6 +111,8 @@ impl Input {
             if text_mode {
                 raw.keys &= arrows();
             }
+            filter(&mut raw.keys);
+            frame.guide = raw.pads.iter().any(|p| p.buttons[crate::GUIDE]);
             frame.mapped = self.config.resolve(&raw);
             frame
         }

@@ -312,8 +312,17 @@ impl InputConfig {
     /// defaults when it passed none or the file cannot be read, with
     /// `GIZLET_SWAP_AB` applied.
     pub fn load() -> InputConfig {
+        let mut config = InputConfig::load_mapping();
+        config.swap_ab(std::env::var("GIZLET_SWAP_AB").is_ok_and(|v| v == "1"));
+        config
+    }
+
+    /// [`InputConfig::load`] without `GIZLET_SWAP_AB`, for apps that take
+    /// the A/B setting from elsewhere and apply it with
+    /// [`InputConfig::swap_ab`].
+    pub fn load_mapping() -> InputConfig {
         let path = std::env::var_os("GIZLET_INPUT_CONFIG").filter(|path| !path.is_empty());
-        let mut config = match path {
+        match path {
             Some(path) => {
                 let mut config =
                     std::fs::read_to_string(&path).ok().and_then(|text| InputConfig::parse(&text)).unwrap_or_default();
@@ -321,9 +330,7 @@ impl InputConfig {
                 config
             }
             None => InputConfig::default(),
-        };
-        config.swap_ab(std::env::var("GIZLET_SWAP_AB").is_ok_and(|v| v == "1"));
-        config
+        }
     }
 
     /// A configuration file's mapping: the defaults with each target it

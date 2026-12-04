@@ -45,6 +45,7 @@ pub(crate) fn frame() -> Frame {
         },
         presses: bits(state.presses),
         extras: Extras::default(),
+        guide: false,
         controllers: Vec::new(),
     }
 }

@@ -64,6 +64,11 @@ export function guest() {
       else globalThis.parent.postMessage({ protocol: PROTOCOL, textMode: on }, "*");
     },
     nextChar() { return text.shift() ?? ""; },
+    /** On-screen buttons on a page running on its own; inside the player its shell has them. */
+    press(source, button) { local?.press(source, button); },
+    release(source) { local?.release(source); },
+    /** The keys bound to a button or stick direction, for key labels on a page running on its own. */
+    keysFor(button) { return local?.keysFor(button) ?? []; },
   };
   globalThis.gizletInput = handle;
   return handle;
