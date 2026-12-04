@@ -133,7 +133,7 @@ for (const [name, type] of [["chromium", chromium], ["firefox", firefox], ["webk
     await settle();
   });
     await step("the left stick follows the dead zone", async () => {
-    await page.evaluate(() => { window.fakePad.axes[1] = 0.1; });
+    await page.evaluate(() => { window.padOn = true; window.fakePad.axes[1] = 0.1; });
     await settle();
     assert.deepEqual((await seen()).left, [0, 0]);
     await page.evaluate(() => { window.fakePad.axes[1] = 1; });
