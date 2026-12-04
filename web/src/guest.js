@@ -14,8 +14,12 @@ import { fromBits } from "./rules.js";
  *
  * It is also stored as `globalThis.gizletInput`, where the emscripten
  * library finds it.
+ *
+ * `target`: on a page running on its own, the element whose keys count
+ * (the whole window by default), so a demo inside a longer page leaves the
+ * page's scrolling alone.
  */
-export function guest() {
+export function guest({ target } = {}) {
   if (globalThis.gizletInput) return globalThis.gizletInput;
   let state = { buttons: 0, presses: 0, sticks: [0, 0, 0, 0], raw: [0, 0, 0, 0], triggers: [0, 0] };
   let presses = 0;
@@ -37,7 +41,7 @@ export function guest() {
     });
     globalThis.parent.postMessage({ protocol: PROTOCOL, hello: true }, "*");
   } else {
-    local = createHost({ onState: receive, onText: (chars) => text.push(...chars) });
+    local = createHost({ target: target ?? globalThis, onState: receive, onText: (chars) => text.push(...chars) });
   }
 
   const handle = {
