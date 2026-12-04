@@ -1,0 +1,18 @@
+name: gizlet_device_input
+description: Gizlet's keyboard and controller mapping for Flutter apps. The Gizlet buttons, sticks and triggers, as the runner or the gizlet.io player read them.
+version: 1.3.0
+repository: https://github.com/gizlet/device-input
+publish_to: none
+
+environment:
+  sdk: ">=3.6.0 <4.0.0"
+  flutter: ">=3.27.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+  web: ">=1.0.0 <2.0.0"
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter

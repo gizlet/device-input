@@ -1,2 +1,5 @@
 /target
 /web/node_modules
+/dart/.dart_tool
+/dart/build
+/dart/pubspec.lock
