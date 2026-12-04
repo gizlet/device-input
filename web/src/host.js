@@ -75,6 +75,10 @@ export function createHost({ config, swapAB: swap = false, target = globalThis, 
     // A controller button down now and not on the previous frame is a press.
     for (const pad of now) {
       pad.buttons.forEach((down, i) => { if (down && !lastPads.some((p) => p.buttons[i])) padTaps.buttons[i] = true; });
+      // A trigger pulled past half-way since the previous frame is a press too.
+      for (const t of [4, 5]) {
+        if (pad.axes[t] >= 0.5 && !lastPads.some((p) => p.axes[t] >= 0.5)) padTaps.axes[t] = 1;
+      }
     }
     lastPads = now;
     let touchBits = 0;
