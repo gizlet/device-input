@@ -61,7 +61,9 @@ export function createHost({ config, swapAB: swap = false, target = globalThis, 
   let textMode = false;
   let last = "";
   let frame = 0;
-  let current = { buttons: 0, presses: 0, sticks: [0, 0, 0, 0], raw: [0, 0, 0, 0], triggers: [0, 0] };
+  let current = { buttons: 0, presses: 0, sticks: [0, 0, 0, 0], raw: [0, 0, 0, 0], triggers: [0, 0], active: true };
+  // The page is in front: focused and visible. A game pauses when it is not, whatever its own frame's focus.
+  const isActive = () => (globalThis.document ? globalThis.document.hasFocus() && !globalThis.document.hidden : true);
 
   function pads() {
     const list = globalThis.navigator?.getGamepads?.() ?? [];
@@ -88,6 +90,7 @@ export function createHost({ config, swapAB: swap = false, target = globalThis, 
       sticks: mapped.sticks.flat(),
       raw: mapped.raw.flat(),
       triggers: mapped.triggers,
+      active: isActive(),
     };
     const key = JSON.stringify({ ...current, presses: 0 });
     if (key !== last || presses) {

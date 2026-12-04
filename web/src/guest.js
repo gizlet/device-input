@@ -11,6 +11,8 @@ import { fromBits } from "./rules.js";
  *   rightRaw, l2, r2, hosted }`; `presses` holds the buttons pressed since
  *   the previous poll, including ones released again.
  * - `setTextMode(on)`, `nextChar()`: typing for name fields and the like.
+ * - `active()`: whether the player is in front, focused and visible. Inside the player the
+ *   game's frame never has the focus, so pause on this rather than on the frame's own focus.
  * - `storage`: `getItem`, `setItem`, `removeItem` and `keys()`, like
  *   `localStorage`. The game frame in the player has no storage of its own;
  *   the player keeps the game's saves and hands them over at the start.
@@ -102,6 +104,7 @@ export function guest({ target } = {}) {
       else globalThis.parent.postMessage({ protocol: PROTOCOL, textMode: on }, "*");
     },
     nextChar() { return text.shift() ?? ""; },
+    active() { return hosted ? state.active !== false : globalThis.document.hasFocus() && !globalThis.document.hidden; },
     /** On-screen buttons on a page running on its own; inside the player its shell has them. */
     press(source, button) { local?.press(source, button); },
     release(source) { local?.release(source); },

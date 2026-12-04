@@ -113,6 +113,8 @@ The module is served from `https://gizlet.io/sdk/input/1.js` (the latest 1.x) an
 
 **The host side**, in the gizlet.io player: `connectFrame(iframe, { config })` reads the keyboard, the Gamepad API and on-screen buttons (`press(source, button)`, `release(source)`), and posts each frame's state to the game frame. The game frame is `sandbox="allow-scripts"` without `allow-same-origin`, so it has an opaque origin: it cannot reach the player's cookies or storage, and the files it loads need `Access-Control-Allow-Origin: *`. Focus stays on the player page.
 
+**Pausing.** The game frame never has the focus inside the player, so a game that pauses in the background asks `guest().active()`: true while the player page is focused and visible. On a page of its own it is the page's own focus.
+
 **Saves.** A sandboxed game frame has no `localStorage`, so the player keeps each game's saves: `guest().storage` has `getItem`, `setItem` and `removeItem`, filled from the player once `guest().ready` resolves. A page running on its own reads and writes its own `localStorage` through the same calls. `connectFrame(iframe, { storage: { load, save } })` decides where the player keeps them; one game gets at most two million characters.
 
 ## Development
