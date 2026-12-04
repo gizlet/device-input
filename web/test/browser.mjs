@@ -165,6 +165,13 @@ for (const [name, type] of [["chromium", chromium], ["firefox", firefox], ["webk
     await page.evaluate(() => { window.host.press("touch-1", "down"); window.host.release("touch-1"); });
     await settle();
     assert.equal((await seen()).presses & DOWN, DOWN);
+    // An on-screen trigger is a trigger pulled all the way.
+    await page.evaluate(() => window.host.press("touch-2", "r2"));
+    await settle();
+    assert.equal((await seen()).r2, 1);
+    await page.evaluate(() => window.host.release("touch-2"));
+    await settle();
+    assert.equal((await seen()).r2, 0);
   });
   await step("text mode types into the game; arrows still move", async () => {
     await reset();
