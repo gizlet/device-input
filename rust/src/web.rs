@@ -36,13 +36,16 @@ pub(crate) fn frame() -> Frame {
     unsafe { gizlet_input_v1(&mut state) };
     let bits = |b: u32| std::array::from_fn::<bool, BUTTONS, _>(|i| b >> i & 1 == 1);
     let pair = |v: &[f32; 4], s: usize| (v[2 * s], v[2 * s + 1]);
+    let mapped = Mapped {
+        buttons: bits(state.buttons),
+        raw: [pair(&state.raw, 0), pair(&state.raw, 1)],
+        sticks: [pair(&state.sticks, 0), pair(&state.sticks, 1)],
+        triggers: state.triggers,
+    };
     Frame {
-        mapped: Mapped {
-            buttons: bits(state.buttons),
-            raw: [pair(&state.raw, 0), pair(&state.raw, 1)],
-            sticks: [pair(&state.sticks, 0), pair(&state.sticks, 1)],
-            triggers: state.triggers,
-        },
+        mapped,
+        keys: Mapped::default(),
+        pads: mapped,
         presses: bits(state.presses),
         extras: Extras::default(),
         guide: false,

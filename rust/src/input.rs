@@ -34,6 +34,11 @@ pub const POWER: usize = 2;
 pub struct Frame {
     /// The Gizlet buttons held, the sticks and the triggers.
     pub mapped: Mapped,
+    /// The same from the keyboard alone.
+    pub keys: Mapped,
+    /// The same from the controllers alone. In a browser the player sends
+    /// only the combination, which is reported here.
+    pub pads: Mapped,
     /// Gizlet buttons pressed since the previous read, including ones
     /// released again before it, so a quick tap between two frames is not
     /// lost. Only readers that see such taps report them.
@@ -114,6 +119,8 @@ impl Input {
             filter(&mut raw.keys);
             frame.guide = raw.pads.iter().any(|p| p.buttons[crate::GUIDE]);
             frame.mapped = self.config.resolve(&raw);
+            frame.keys = self.config.resolve(&Raw { keys: raw.keys, pads: Vec::new() });
+            frame.pads = self.config.resolve(&Raw { keys: 0, pads: raw.pads });
             frame
         }
     }
