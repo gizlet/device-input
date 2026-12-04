@@ -8,7 +8,10 @@
   const iframe = document.getElementById("game");
   iframe.src = `${location.protocol}//${location.hostname}:${location.port}/test/fixtures/guest.html`;
   iframe.addEventListener("load", () => {
-    window.host = connectFrame(iframe);
+    window.saved = { "game.progress": "level 3" };
+    window.host = connectFrame(iframe, {
+      storage: { load: () => window.saved, save: (key, value) => { if (value === null) delete window.saved[key]; else window.saved[key] = value; } },
+    });
     document.cookie = "session=secret; Path=/";
     window.ready = true;
   });

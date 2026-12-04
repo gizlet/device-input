@@ -9,7 +9,9 @@
   try { cookie = document.cookie; } catch (error) { cookie = `blocked: ${error.name}`; }
   let storage;
   try { localStorage.getItem("x"); storage = "available"; } catch (error) { storage = `blocked: ${error.name}`; }
-  const seen = { presses: 0, chars: "" };
+  await input.ready;
+  const seen = { presses: 0, chars: "", restored: input.storage.getItem("game.progress") };
+  input.storage.setItem("game.best", "42");
   window.seen = seen;
   function frame() {
     const s = input.poll();
