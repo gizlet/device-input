@@ -110,6 +110,8 @@ export function createHost({ config, swapAB: swap = false, target = globalThis, 
   }
 
   function onKey(event) {
+    // A release always releases, even with a modifier now held (K, then Ctrl, then K up).
+    if (event.type === "keyup") keys.delete(event.code);
     if (event.defaultPrevented && event.type === "keydown") return;
     if (editable(event.target)) return;
     if (event.key === "Meta") clear(); // macOS drops the keyups of keys held with ⌘.
