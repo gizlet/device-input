@@ -317,6 +317,10 @@ pub struct Reading {
 pub struct Evdev {
     devices: Vec<Device>,
     scanned: Option<f64>,
+    /// Last observed `/dev/input` mtime, so periodic hotplug polling skips
+    /// re-opening ignored nodes (vibrator, headphone jack, keyboard) while no
+    /// device nodes have been added or removed.
+    dir_mtime: Option<std::time::SystemTime>,
 }
 
 impl Evdev {
@@ -324,11 +328,17 @@ impl Evdev {
     pub fn poll(&mut self, time: f64) -> Reading {
         if self.scanned.is_none_or(|t| time - t > 2.0) {
             self.scanned = Some(time);
-            self.scan();
+            self.maybe_scan(std::path::Path::new("/dev/input"));
         }
         let mut reading = Reading::default();
         let mut presses = [false; 3];
+        let before = self.devices.len();
         self.devices.retain_mut(|d| d.read(&mut reading.presses, &mut presses));
+        if self.devices.len() < before {
+            // A device disappeared; re-check `/dev/input` on the next poll even
+            // if the filesystem mtime granularity matched the previous scan.
+            self.dir_mtime = None;
+        }
         reading.extras.presses = presses;
         for d in &self.devices {
             let pad = d.state(&mut reading.extras);
@@ -339,8 +349,18 @@ impl Evdev {
         reading
     }
 
-    fn scan(&mut self) {
-        let Ok(dir) = std::fs::read_dir("/dev/input") else {
+    fn maybe_scan(&mut self, dir: &std::path::Path) -> bool {
+        let mtime = std::fs::metadata(dir).and_then(|m| m.modified()).ok();
+        if mtime.is_some() && self.dir_mtime == mtime {
+            return false;
+        }
+        self.dir_mtime = mtime;
+        self.scan(dir);
+        true
+    }
+
+    fn scan(&mut self, dir_path: &std::path::Path) {
+        let Ok(dir) = std::fs::read_dir(dir_path) else {
             return;
         };
         let mut paths: Vec<String> = dir
@@ -478,5 +498,30 @@ mod tests {
         pad.buttons[position("east")] = true;
         let mapped = crate::InputConfig::default().resolve(&crate::Raw { keys: 0, pads: vec![pad] });
         assert!(mapped.down(crate::Button::A));
+    }
+
+    #[test]
+    fn rescan_skips_unchanged_directory_and_rescans_on_change() {
+        let dir = std::env::temp_dir().join(format!("gizlet-evdev-scan-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir(&dir).unwrap();
+        let event0 = dir.join("event0");
+        std::fs::write(&event0, b"").unwrap();
+
+        let mut evdev = Evdev::default();
+        assert!(evdev.maybe_scan(&dir), "first scan inspects the directory");
+        assert!(evdev.dir_mtime.is_some());
+        assert!(!evdev.maybe_scan(&dir), "unchanged mtime skips rescan");
+
+        // Simulate a directory mtime change (e.g. a device plugged in).
+        evdev.dir_mtime = Some(std::time::SystemTime::UNIX_EPOCH);
+        assert!(evdev.maybe_scan(&dir), "changed mtime rescans the directory");
+        assert!(!evdev.maybe_scan(&dir), "matching mtime skips again");
+
+        // Clearing dir_mtime (as done on device disconnect) forces a rescan.
+        evdev.dir_mtime = None;
+        assert!(evdev.maybe_scan(&dir), "cleared mtime forces rescan");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
