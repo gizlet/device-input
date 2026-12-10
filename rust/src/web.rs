@@ -23,12 +23,13 @@ struct State {
     raw: [f32; 4],
     /// L2 and R2, 0..1.
     triggers: [f32; 2],
+    /// Non-zero when no controller is connected and the keyboard acts as a
+    /// virtual gamepad.
+    keyboard_is_gamepad: u32,
 }
 
 extern "C" {
     fn gizlet_input_v1(state: *mut State) -> i32;
-    fn gizlet_input_text_mode_v1(on: i32);
-    fn gizlet_input_text_v1() -> u32;
 }
 
 pub(crate) fn frame() -> Frame {
@@ -49,24 +50,7 @@ pub(crate) fn frame() -> Frame {
         presses: bits(state.presses),
         extras: Extras::default(),
         guide: false,
+        keyboard_is_gamepad: state.keyboard_is_gamepad != 0,
         controllers: Vec::new(),
     }
-}
-
-pub(crate) fn set_text_mode(on: bool) {
-    unsafe { gizlet_input_text_mode_v1(on as i32) }
-}
-
-/// The characters typed since the previous call, while text mode is on.
-/// `'\u{8}'` is Backspace, `'\n'` Submit and `'\u{1b}'` Cancel.
-pub fn text() -> Vec<char> {
-    let mut out = Vec::new();
-    loop {
-        let c = unsafe { gizlet_input_text_v1() };
-        match char::from_u32(c) {
-            Some('\0') | None => break,
-            Some(c) => out.push(c),
-        }
-    }
-    out
 }

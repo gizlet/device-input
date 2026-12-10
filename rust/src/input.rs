@@ -47,6 +47,10 @@ pub struct Frame {
     /// A controller's guide (home) button is down. It is never a Gizlet
     /// button; systems use it to leave an app.
     pub guide: bool,
+    /// Whether the keyboard is acting as a virtual gamepad on this frame
+    /// (desktop or browser with no controller connected). On Gizlet OS or when
+    /// a controller is present, the keyboard stays pure text input.
+    pub keyboard_is_gamepad: bool,
     /// The connected controllers' names.
     pub controllers: Vec<String>,
 }
@@ -58,13 +62,13 @@ impl Frame {
     }
 }
 
-/// The arrows keep moving the focus while a text field takes the keyboard.
-#[cfg(any(test, not(target_os = "emscripten")))]
-fn arrows() -> u128 {
-    ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"]
-        .iter()
-        .filter_map(|k| crate::key_index(k))
-        .fold(0, |bits, k| bits | 1 << k)
+#[cfg(any(test, feature = "raylib"))]
+fn apply_keyboard(has_pad: bool, read_keys: impl FnOnce() -> u128, raw: &mut Raw, frame: &mut Frame) {
+    // Only when no gamepad is connected does the keyboard act as a virtual gamepad.
+    frame.keyboard_is_gamepad = !has_pad;
+    if frame.keyboard_is_gamepad {
+        raw.keys = read_keys();
+    }
 }
 
 /// Reads the controls each frame.
@@ -89,23 +93,19 @@ impl Input {
         }
     }
 
-    /// This frame's controls. While `text_mode` is on, the keyboard types
-    /// instead of pressing buttons, except for the arrow keys; controllers
-    /// still apply. `time` is in seconds, for rescanning the handheld's
-    /// devices.
-    pub fn read(&mut self, time: f64, text_mode: bool) -> Frame {
-        self.read_filtered(time, text_mode, |_| {})
+    /// This frame's controls. `time` is in seconds, for rescanning the
+    /// handheld's devices.
+    pub fn read(&mut self, time: f64) -> Frame {
+        self.read_filtered(time, |_| {})
     }
 
     /// [`Input::read`], letting `filter` clear key bits (one for each of
-    /// [`crate::KEYS`]) before they are mapped, for example keys still held
-    /// from before a text field opened. In a browser the player reads the
-    /// keyboard, and `filter` is not called.
-    pub fn read_filtered(&mut self, time: f64, text_mode: bool, filter: impl FnOnce(&mut u128)) -> Frame {
+    /// [`crate::KEYS`]) before they are mapped. In a browser the player reads
+    /// the keyboard, and `filter` is not called.
+    pub fn read_filtered(&mut self, time: f64, filter: impl FnOnce(&mut u128)) -> Frame {
         #[cfg(target_os = "emscripten")]
         {
             let _ = (time, filter);
-            crate::web::set_text_mode(text_mode);
             crate::web::frame()
         }
         #[cfg(not(target_os = "emscripten"))]
@@ -113,22 +113,29 @@ impl Input {
             let mut raw = Raw::default();
             let mut frame = Frame::default();
             self.read_native(time, &mut raw, &mut frame);
-            if text_mode {
-                raw.keys &= arrows();
-            }
-            filter(&mut raw.keys);
-            frame.guide = raw.pads.iter().any(|p| p.buttons[crate::GUIDE]);
-            frame.mapped = self.config.resolve(&raw);
-            frame.keys = self.config.resolve(&Raw { keys: raw.keys, pads: Vec::new() });
-            frame.pads = self.config.resolve(&Raw { keys: 0, pads: raw.pads });
-            frame
+            self.finish_native(raw, frame, filter)
         }
+    }
+
+    #[cfg(not(target_os = "emscripten"))]
+    fn finish_native(&self, mut raw: Raw, mut frame: Frame, filter: impl FnOnce(&mut u128)) -> Frame {
+        filter(&mut raw.keys);
+        frame.guide = raw.pads.iter().any(|p| p.buttons[crate::GUIDE]);
+        frame.mapped = self.config.resolve(&raw);
+        frame.keys = self.config.resolve(&Raw { keys: raw.keys, pads: Vec::new() });
+        frame.pads = self.config.resolve(&Raw { keys: 0, pads: raw.pads });
+        frame
     }
 
     /// Resolves a frame from state read elsewhere, such as a test or a
     /// platform this crate has no reader for.
     pub fn resolve(&self, raw: &Raw, presses: &Pad) -> Frame {
-        Frame { mapped: self.config.resolve(raw), presses: self.config.resolve_presses(presses), ..Frame::default() }
+        Frame {
+            mapped: self.config.resolve(raw),
+            presses: self.config.resolve_presses(presses),
+            keyboard_is_gamepad: raw.pads.is_empty(),
+            ..Frame::default()
+        }
     }
 
     #[cfg(not(target_os = "emscripten"))]
@@ -136,7 +143,7 @@ impl Input {
         let _ = (time, &raw, &frame);
         // The handheld's own devices replace raylib's view of the same gamepad.
         #[cfg(all(target_os = "linux", feature = "evdev"))]
-        let own_pads = {
+        let has_pad = {
             let reading = self.evdev.poll(time);
             raw.pads.extend(reading.pads);
             frame.presses = self.config.resolve_presses(&reading.presses);
@@ -145,18 +152,20 @@ impl Input {
             self.evdev.has_gamepad()
         };
         #[cfg(not(all(target_os = "linux", feature = "evdev")))]
-        let own_pads = false;
+        let has_pad = false;
         #[cfg(feature = "raylib")]
         {
-            raw.keys = crate::raylib::keys();
-            if !own_pads {
+            let mut has_pad = has_pad;
+            if !has_pad {
                 for (name, pad) in crate::raylib::pads() {
                     frame.controllers.push(name);
                     raw.pads.push(pad);
+                    has_pad = true;
                 }
             }
+            apply_keyboard(has_pad, crate::raylib::keys, raw, frame);
         }
-        let _ = own_pads;
+        let _ = has_pad;
     }
 }
 
@@ -166,13 +175,23 @@ mod tests {
     use crate::Button;
 
     #[test]
-    fn text_mode_keeps_only_the_arrows() {
+    fn keyboard_acts_as_gamepad_only_without_a_controller() {
+        let input = Input::new(InputConfig::default());
+        let key_k = 1 << crate::key_index("KeyK").unwrap();
+
         let mut raw = Raw::default();
-        raw.set_key("KeyK");
-        raw.set_key("ArrowDown");
-        raw.keys &= arrows();
-        let mapped = InputConfig::default().resolve(&raw);
-        assert!(mapped.down(Button::Down) && !mapped.down(Button::A));
+        let mut frame = Frame::default();
+        apply_keyboard(false, || key_k, &mut raw, &mut frame);
+        let frame = input.finish_native(raw, frame, |_| {});
+        assert!(frame.keyboard_is_gamepad);
+        assert!(frame.mapped.down(Button::A) && frame.keys.down(Button::A));
+
+        let mut raw = Raw { keys: 0, pads: vec![Pad::default()] };
+        let mut frame = Frame::default();
+        apply_keyboard(true, || key_k, &mut raw, &mut frame);
+        let frame = input.finish_native(raw, frame, |_| {});
+        assert!(!frame.keyboard_is_gamepad);
+        assert!(!frame.mapped.down(Button::A) && frame.keys.bits() == 0);
     }
 
     #[test]
@@ -182,5 +201,6 @@ mod tests {
         presses.buttons[crate::position_index("east").unwrap()] = true;
         let frame = input.resolve(&Raw::default(), &presses);
         assert!(!frame.mapped.down(Button::A) && frame.active(Button::A));
+        assert!(frame.keyboard_is_gamepad);
     }
 }

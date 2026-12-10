@@ -73,13 +73,13 @@ Each frame:
 2. **Buttons.** A Gizlet button's value is the largest of 1 for each of its keys held, 1 for each of its controller buttons down, and the trigger's value for each trigger listed. It is pressed at 0.5 or more. L2 and R2 report that value.
 3. **Sticks.** When a stick's direction keys are held, the stick is x = right − left and y = down − up, without a dead zone. Otherwise it is the combined controller stick past the dead zone `d`: zero when its length `m ≤ d`, else scaled by min((m − d) / (1 − d), 1) / m.
 4. **A/B.** `GIZLET_SWAP_AB=1`, Gizlet OS's setting, trades the controllers' `east` and `south` in the mapping. The keyboard keeps its keys, and a mapping from a file is left alone, since it already decides A and B.
-5. **Text.** While the app takes text, the keyboard types instead, except the arrows; controllers still apply.
+5. **Keyboard role.** A keyboard acts as a virtual gamepad (`keyboard_is_gamepad` / `keyboardIsGamepad`) only when no controller is connected. On Gizlet OS (whose handheld gamepad is always present) and whenever a controller is connected on desktop or web, the keyboard stays pure text input and triggers no gamepad buttons.
 
 ## Rust
 
 ```toml
 [dependencies]
-gizlet-device-input = { git = "https://github.com/gizlet/device-input", tag = "v1.4.0", features = ["raylib"] }
+gizlet-device-input = { git = "https://github.com/gizlet/device-input", tag = "v2.0.0", features = ["raylib"] }
 ```
 
 Features: `raylib` reads the keyboard and raylib's gamepads; `evdev` reads the handheld's own devices on Linux (Gizlet OS), which then replace raylib's view of the same gamepad, and reports the volume and power keys apart.
@@ -89,13 +89,13 @@ use gizlet_device_input::{Button, Input};
 
 let mut input = Input::default(); // GIZLET_INPUT_CONFIG, the defaults, GIZLET_SWAP_AB
 loop {
-    let frame = input.read(time, text_mode);
+    let frame = input.read(time);
     if frame.active(Button::A) { /* held, or tapped since the last frame */ }
     let (x, y) = frame.mapped.sticks[0];
 }
 ```
 
-On `wasm32-unknown-emscripten` the same `Input::read` takes the state the gizlet.io player computed: link [`web/src/emscripten.js`](web/src/emscripten.js) with `--js-library` and load the web module on the page (below). Typed text comes from `gizlet_device_input::web::text()`.
+On `wasm32-unknown-emscripten` the same `Input::read` takes the state the gizlet.io player computed: link [`web/src/emscripten.js`](web/src/emscripten.js) with `--js-library` and load the web module on the page (below).
 
 ## C
 
@@ -109,7 +109,7 @@ cc app.c -Irust/include target/release/libgizlet_device_input.a -lpthread -ldl -
 
 gizlet_input *input = gizlet_input_new(); /* GIZLET_INPUT_CONFIG, the defaults, GIZLET_SWAP_AB */
 gizlet_input_state state;
-gizlet_input_read(input, seconds, 0, &state); /* with evdev: the handheld's devices */
+gizlet_input_read(input, seconds, &state); /* with evdev: the handheld's devices */
 if (state.buttons & 1u << GIZLET_INPUT_A || state.presses & 1u << GIZLET_INPUT_A) { /* ... */ }
 gizlet_input_free(input);
 ```
@@ -142,7 +142,7 @@ The module is served from `https://gizlet.io/sdk/input/1.js` (the latest 1.x) an
 ```yaml
 dependencies:
   gizlet_device_input:
-    git: { url: https://github.com/gizlet/device-input, ref: v1.4.0, path: dart }
+    git: { url: https://github.com/gizlet/device-input, ref: v2.0.0, path: dart }
 ```
 
 Wrap the app in `GizletInputScope`: each Gizlet button press becomes a `GizletButtonIntent` at the focused widget, and unhandled, the D-pad moves the focus and A activates, so a Flutter UI built for focus works with Gizlet's controls. `onState` and `GizletInput.instance.states` give the sticks and triggers. On Gizlet OS the states come from flutter_gizlet's runner on the event channel `gizlet/input` (maps with `buttons`, `presses`, `sticks`, `raw`, `triggers`, `active`, as the web module's messages); in a browser, from gizlet-input's `guest()`, which the page must load before the app starts.
