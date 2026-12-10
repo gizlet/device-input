@@ -29,6 +29,9 @@ pub struct GizletInputState {
     pub extras_system: u8,
     /// A controller's guide button is down; never a Gizlet button.
     pub guide: u8,
+    /// Non-zero when no controller is connected and the keyboard acts as a
+    /// virtual gamepad.
+    pub keyboard_is_gamepad: u8,
 }
 
 /// One controller, as `gizlet_input_pad` in the header: buttons by
@@ -67,6 +70,7 @@ impl From<&Frame> for GizletInputState {
             extras_presses: flags(frame.extras.presses),
             extras_system: flags(frame.extras.system),
             guide: frame.guide as u8,
+            keyboard_is_gamepad: frame.keyboard_is_gamepad as u8,
         }
     }
 }
@@ -114,21 +118,20 @@ pub unsafe extern "C" fn gizlet_input_free(input: *mut Input) {
 }
 
 /// Reads this frame's controls with the readers built in: the handheld's own
-/// devices with `evdev`, the keyboard and gamepads with `raylib`. While
-/// `text_mode` is non-zero the keyboard types instead, except for the arrows.
-/// `time` is in seconds, for rescanning devices.
+/// devices with `evdev`, the keyboard and gamepads with `raylib`. `time` is in
+/// seconds, for rescanning devices.
 ///
 /// # Safety
 ///
 /// `input` came from `gizlet_input_new*`; `out` points to a
 /// `gizlet_input_state`.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn gizlet_input_read(input: *mut Input, time: f64, text_mode: c_int, out: *mut GizletInputState) {
+pub unsafe extern "C" fn gizlet_input_read(input: *mut Input, time: f64, out: *mut GizletInputState) {
     // SAFETY: the caller passes valid pointers, checked for null here.
     let (Some(input), Some(out)) = (unsafe { input.as_mut() }, unsafe { out.as_mut() }) else {
         return;
     };
-    *out = GizletInputState::from(&input.read(time, text_mode != 0));
+    *out = GizletInputState::from(&input.read(time));
 }
 
 /// Maps state the program read itself: the keys held (bit `n` for each name
@@ -198,7 +201,7 @@ pub unsafe extern "C" fn gizlet_input_position_index(name: *const c_char) -> c_i
     index_of(name, position_index)
 }
 
-/// This library's version, such as "1.4.0".
+/// This library's version, such as "2.0.0".
 #[unsafe(no_mangle)]
 pub extern "C" fn gizlet_input_version() -> *const c_char {
     concat!(env!("CARGO_PKG_VERSION"), "\0").as_ptr().cast()
@@ -229,7 +232,9 @@ mod tests {
     #[test]
     fn the_defaults_and_a_mapping() {
         let defaults = unsafe { gizlet_input_new_mapping(std::ptr::null(), 0) };
-        assert_eq!(resolve(defaults, &["KeyK", "KeyP"], &[]).buttons, Button::A.bit() | Button::Start.bit());
+        let state = resolve(defaults, &["KeyK", "KeyP"], &[]);
+        assert_eq!(state.buttons, Button::A.bit() | Button::Start.bit());
+        assert_eq!(state.keyboard_is_gamepad, 1);
         // F1 is past the first 64 keys and reserved: it presses nothing.
         assert_eq!(resolve(defaults, &["F1"], &[]).buttons, 0);
         let mapping = c"{\"version\":1,\"keyboard\":{\"a\":[\"Enter\"],\"b\":[\"KeyK\"]}}";
@@ -255,6 +260,7 @@ mod tests {
         assert_eq!(state.triggers, [0.75, 0.0]);
         assert_eq!(state.sticks[0], 1.0);
         assert_eq!(state.guide, 1);
+        assert_eq!(state.keyboard_is_gamepad, 0);
         let mut out = GizletInputState::default();
         unsafe { gizlet_input_resolve(swapped, 0, 0, std::ptr::null(), 0, &pad, &mut out) };
         assert_eq!(out.buttons, 0);

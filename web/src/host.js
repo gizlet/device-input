@@ -45,15 +45,18 @@ const editable = (target) => target?.closest?.("input, textarea, select, [conten
  *
  * - `config`: an input.json (text or object), or nothing for the defaults.
  * - `swapAB`: Gizlet OS's A/B setting; ignored when `config` is given.
+ * - `allowKeyboardWithPad`: map the keyboard even when a gamepad is connected
+ *   (used on the controller mapping test page).
  * - `target`: where keys are read, `window` by default.
  * - `onState(state)`: called whenever the state changes, and with each press.
- * - `onText(chars)`: characters typed while the game takes text.
  *
  * Returns the host: `press(source, button)` and `release(source)` for
- * on-screen buttons, `setConfig`, `setTextMode`, `keysFor(button)`, `state()`
- * and `stop()`.
+ * on-screen buttons, `setConfig`, `setTextMode` (no-op for older callers),
+ * `keysFor(button)`, `state()` and `stop()`.
  */
-export function createHost({ config, swapAB: swap = false, target = globalThis, onState, onText } = {}) {
+export function createHost({
+  config, swapAB: swap = false, allowKeyboardWithPad = false, target = globalThis, onState,
+} = {}) {
   let mapping = swapAB(config == null ? defaultConfig() : parseConfig(config), swap);
   const keys = new Set();
   const tappedKeys = new Set();
@@ -61,20 +64,28 @@ export function createHost({ config, swapAB: swap = false, target = globalThis, 
   let touchTaps = 0;
   let padTaps = emptyPad();
   let lastPads = [];
-  let textMode = false;
   let last = "";
   let frame = 0;
-  let current = { buttons: 0, presses: 0, sticks: [0, 0, 0, 0], raw: [0, 0, 0, 0], triggers: [0, 0], active: true };
+  let current = {
+    buttons: 0, presses: 0, sticks: [0, 0, 0, 0], raw: [0, 0, 0, 0], triggers: [0, 0],
+    keyboardIsGamepad: true, active: true,
+  };
   // The page is in front: focused and visible. A game pauses when it is not, whatever its own frame's focus.
   const isActive = () => (globalThis.document ? globalThis.document.hasFocus() && !globalThis.document.hidden : true);
 
   function pads() {
     const list = globalThis.navigator?.getGamepads?.() ?? [];
-    return [...list].filter(Boolean).map(readGamepad);
+    return [...list].filter((g) => g && g.connected !== false && g.mapping === "standard").map(readGamepad);
   }
 
   function tick() {
     const now = pads();
+    const hasPad = now.length > 0;
+    const useKeys = allowKeyboardWithPad || !hasPad;
+    if (!useKeys && (keys.size || tappedKeys.size)) {
+      keys.clear();
+      tappedKeys.clear();
+    }
     // A controller button down now and not on the previous frame is a press.
     for (const pad of now) {
       pad.buttons.forEach((down, i) => { if (down && !lastPads.some((p) => p.buttons[i])) padTaps.buttons[i] = true; });
@@ -86,8 +97,10 @@ export function createHost({ config, swapAB: swap = false, target = globalThis, 
     lastPads = now;
     let touchBits = 0;
     for (const b of touch.values()) touchBits |= 1 << b;
-    const mapped = resolve(mapping, { keys, pads: now });
-    const presses = bits(resolve(mapping, { keys: tappedKeys, pads: [padTaps] }).buttons) | touchTaps;
+    const activeKeys = useKeys ? keys : new Set();
+    const activeTapped = useKeys ? tappedKeys : new Set();
+    const mapped = resolve(mapping, { keys: activeKeys, pads: now });
+    const presses = bits(resolve(mapping, { keys: activeTapped, pads: [padTaps] }).buttons) | touchTaps;
     tappedKeys.clear();
     padTaps = emptyPad();
     touchTaps = 0;
@@ -98,6 +111,7 @@ export function createHost({ config, swapAB: swap = false, target = globalThis, 
       raw: mapped.raw.flat(),
       // An on-screen L2 or R2 held is a trigger pulled all the way.
       triggers: mapped.triggers.map((v, i) => (touchBits >> (L2_BIT + i)) & 1 ? 1 : v),
+      keyboardIsGamepad: !hasPad,
       active: isActive(),
     };
     const key = JSON.stringify({ ...current, presses: 0 });
@@ -118,15 +132,10 @@ export function createHost({ config, swapAB: swap = false, target = globalThis, 
     if (event.type === "keyup") keys.delete(event.code);
     if (event.defaultPrevented && event.type === "keydown") return;
     if (editable(event.target)) return;
+    if (!allowKeyboardWithPad && (lastPads.length > 0 || pads().length > 0)) return;
     if (event.key === "Meta") clear(); // macOS drops the keyups of keys held with ⌘.
-    if (event.metaKey || event.ctrlKey || event.altKey || event.isComposing) return;
+    if (event.metaKey || event.ctrlKey || event.altKey) return;
     const code = event.code;
-    if (textMode && event.type === "keydown" && !code.startsWith("Arrow")) {
-      const ch = event.key === "Backspace" ? "\b" : event.key === "Enter" ? "\n" : event.key === "Escape" ? "\u001b"
-        : [...event.key].length === 1 ? event.key : "";
-      if (ch) { event.preventDefault(); onText?.([ch]); }
-      return;
-    }
     if (isReserved(code) || !known.has(code)) return;
     const bound = mapping.keyboard.some((list) => list.some((k) => KEYS[k] === code));
     if (!bound) return;
@@ -155,7 +164,8 @@ export function createHost({ config, swapAB: swap = false, target = globalThis, 
     },
     release(source) { touch.delete(source); },
     setConfig(next, swapNext = false) { mapping = swapAB(next == null ? defaultConfig() : parseConfig(next), swapNext); clear(); },
-    setTextMode(on) { if (textMode !== !!on) { textMode = !!on; keys.clear(); } },
+    /** Kept as a no-op so existing callers do not break. */
+    setTextMode() {},
     /** The key names bound to a Gizlet button or stick direction, in order. */
     keysFor(button) {
       const t = typeof button === "number" ? button : TARGETS.indexOf(button);
@@ -176,7 +186,7 @@ export function createHost({ config, swapAB: swap = false, target = globalThis, 
 
 /**
  * Connects a host to a game iframe: each state goes to the frame, and the
- * frame's requests (text mode, saves) come back. The frame is sandboxed
+ * frame's requests (saves) come back. The frame is sandboxed
  * without allow-same-origin, so its origin is opaque and messages use "*";
  * only messages from the frame's own window are accepted.
  *
@@ -189,13 +199,11 @@ export function connectFrame(iframe, options = {}) {
   const host = createHost({
     ...options,
     onState(state) { post({ state }); options.onState?.(state); },
-    onText(text) { post({ text }); },
   });
   const storage = options.storage;
   let saves = {};
   function onMessage(event) {
     if (event.source !== iframe.contentWindow || event.data?.protocol !== PROTOCOL) return;
-    if ("textMode" in event.data) host.setTextMode(event.data.textMode);
     if (event.data.hello) {
       saves = { ...(storage?.load() ?? {}) };
       post({ state: host.state(), saves });

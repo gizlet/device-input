@@ -55,7 +55,8 @@ typedef struct gizlet_input_state {
   uint8_t extras_held;   /* volume and power keys the app may act on */
   uint8_t extras_presses;
   uint8_t extras_system; /* held and already handled by the system: to show only */
-  uint8_t guide;         /* a controller's guide button; never a Gizlet button */
+  uint8_t guide;               /* a controller's guide button; never a Gizlet button */
+  uint8_t keyboard_is_gamepad; /* non-zero when no controller is connected and the keyboard acts as a gamepad */
 } gizlet_input_state;
 
 /* One controller, for gizlet_input_resolve. buttons by SDL position (see
@@ -83,9 +84,8 @@ void gizlet_input_free(gizlet_input *input);
 
 /* Reads this frame with the readers the library was built with: the
  * handheld's devices (feature evdev), the keyboard and gamepads (raylib).
- * While text_mode is non-zero the keyboard types instead, except the arrows.
  * time is in seconds. */
-void gizlet_input_read(gizlet_input *input, double time, int text_mode, gizlet_input_state *out);
+void gizlet_input_read(gizlet_input *input, double time, gizlet_input_state *out);
 
 /* Maps state the program read itself: keys held (bit gizlet_input_key_index
  * of each, split into two 64-bit halves), count controllers, and presses, the
@@ -100,7 +100,7 @@ int gizlet_input_key_index(const char *name);
 /* A controller button's index in gizlet_input_pad.buttons by position name, or -1. */
 int gizlet_input_position_index(const char *name);
 
-/* The library's version, such as "1.4.0". */
+/* The library's version, such as "2.0.0". */
 const char *gizlet_input_version(void);
 
 #ifdef __cplusplus

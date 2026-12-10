@@ -27,6 +27,8 @@ const KEY_A: usize = 30;
 const KEY_VOLUMEDOWN: usize = 114;
 const KEY_VOLUMEUP: usize = 115;
 const KEY_POWER: usize = 116;
+const KEY_BACK: usize = 158;
+const KEY_HOMEPAGE: usize = 172;
 const BTN_SOUTH: usize = 0x130;
 const BTN_EAST: usize = 0x131;
 const BTN_NORTH: usize = 0x133;
@@ -51,6 +53,8 @@ const ABS_Z: usize = 0x02;
 const ABS_RX: usize = 0x03;
 const ABS_RY: usize = 0x04;
 const ABS_RZ: usize = 0x05;
+const ABS_GAS: usize = 0x09;
+const ABS_BRAKE: usize = 0x0a;
 const ABS_HAT0X: usize = 0x10;
 const ABS_HAT0Y: usize = 0x11;
 const ABS_CNT: usize = 0x40;
@@ -223,6 +227,19 @@ impl Device {
         self.system_volume && matches!(slot, Slot::Extra(VOLUME_UP | VOLUME_DOWN))
     }
 
+    fn slot(&self, code: usize) -> Option<Slot> {
+        MAP.iter().find(|&&(key, _)| key == code).map(|&(_, slot)| slot).or_else(|| {
+            if !self.gamepad {
+                return None;
+            }
+            match code {
+                KEY_BACK => Some(Slot::Position("back")),
+                KEY_HOMEPAGE => Some(Slot::Position("guide")),
+                _ => None,
+            }
+        })
+    }
+
     /// Applies pending events, adding each button that went down to
     /// `presses`, even if it went up again in the same batch. False when the
     /// device is gone.
@@ -243,7 +260,7 @@ impl Device {
                 match e.type_ {
                     EV_KEY if code < KEY_CNT && e.value != 2 => {
                         if e.value == 1 && !self.keys[code] {
-                            if let Some(&(_, slot)) = MAP.iter().find(|&&(key, _)| key == code) {
+                            if let Some(slot) = self.slot(code) {
                                 if !self.system_handles(slot) {
                                     press(presses, extras, slot);
                                 }
@@ -272,7 +289,8 @@ impl Device {
     /// This device's controller state, adding its extra keys to `extras`.
     fn state(&self, extras: &mut Extras) -> Pad {
         let mut pad = Pad::default();
-        for (code, slot) in MAP {
+        let fallback = [(KEY_BACK, Slot::Position("back")), (KEY_HOMEPAGE, Slot::Position("guide"))];
+        for (code, slot) in MAP.into_iter().chain(self.gamepad.then_some(fallback).into_iter().flatten()) {
             if self.keys[code] {
                 if self.system_handles(slot) {
                     if let Slot::Extra(e) = slot {
@@ -288,12 +306,17 @@ impl Device {
                 pad.buttons[position(p)] = true;
             }
         }
-        for (slot, code) in [ABS_X, ABS_Y, ABS_RX, ABS_RY].into_iter().enumerate() {
+        // Xbox BLE gamepads report right stick on Z/RZ and triggers on Brake/Gas.
+        let brake_gas_triggers =
+            self.has_abs[ABS_BRAKE] && self.has_abs[ABS_GAS] && !self.has_abs[ABS_RX] && !self.has_abs[ABS_RY];
+        let (right_x, right_y, left_trigger, right_trigger) =
+            if brake_gas_triggers { (ABS_Z, ABS_RZ, ABS_BRAKE, ABS_GAS) } else { (ABS_RX, ABS_RY, ABS_Z, ABS_RZ) };
+        for (slot, code) in [ABS_X, ABS_Y, right_x, right_y].into_iter().enumerate() {
             if self.has_abs[code] {
                 pad.axes[slot] = self.abs[code].centered();
             }
         }
-        for (slot, code) in [(4, ABS_Z), (5, ABS_RZ)] {
+        for (slot, code) in [(4, left_trigger), (5, right_trigger)] {
             if self.has_abs[code] {
                 pad.axes[slot] = pad.axes[slot].max(self.abs[code].ranged());
             }
@@ -523,5 +546,50 @@ mod tests {
         assert!(evdev.maybe_scan(&dir), "cleared mtime forces rescan");
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn xbox_ble_maps_brake_gas_triggers_z_rz_right_stick_and_back_homepage() {
+        let (mut device, writer) = test_device();
+        for code in [ABS_X, ABS_Y, ABS_Z, ABS_RZ, ABS_GAS, ABS_BRAKE] {
+            device.has_abs[code] = true;
+            device.abs[code] = if code == ABS_GAS || code == ABS_BRAKE {
+                Abs { value: 0, min: 0, max: 1023, flat: 0 }
+            } else {
+                Abs { value: 32768, min: 0, max: 65535, flat: 4096 }
+            };
+        }
+        send(
+            &writer,
+            &[
+                (EV_KEY, KEY_BACK, 1),
+                (EV_KEY, KEY_HOMEPAGE, 1),
+                (EV_ABS, ABS_Z, 65535),
+                (EV_ABS, ABS_RZ, 0),
+                (EV_ABS, ABS_BRAKE, 512),
+                (EV_ABS, ABS_GAS, 1023),
+            ],
+        );
+        let (mut presses, mut extras) = (Pad::default(), [false; 3]);
+        assert!(device.read(&mut presses, &mut extras));
+        assert_eq!(down(&presses), ["back", "guide"]);
+
+        let pad = device.state(&mut Extras::default());
+        assert_eq!(down(&pad), ["back", "guide"]);
+        assert!((pad.axes[2] - 1.0).abs() < 1e-3, "ABS_Z -> right_x: {}", pad.axes[2]);
+        assert!((pad.axes[3] + 1.0).abs() < 1e-3, "ABS_RZ -> right_y: {}", pad.axes[3]);
+        assert!((pad.axes[4] - 512.0 / 1023.0).abs() < 1e-3, "ABS_BRAKE -> L2: {}", pad.axes[4]);
+        assert!((pad.axes[5] - 1.0).abs() < 1e-3, "ABS_GAS -> R2: {}", pad.axes[5]);
+    }
+
+    #[test]
+    fn non_gamepad_ignores_key_back_and_homepage() {
+        let (mut device, writer) = test_device();
+        device.gamepad = false;
+        send(&writer, &[(EV_KEY, KEY_BACK, 1), (EV_KEY, KEY_HOMEPAGE, 1)]);
+        let (mut presses, mut extras) = (Pad::default(), [false; 3]);
+        assert!(device.read(&mut presses, &mut extras));
+        assert_eq!(presses, Pad::default());
+        assert_eq!(device.state(&mut Extras::default()), Pad::default());
     }
 }

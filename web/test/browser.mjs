@@ -23,7 +23,7 @@ const server = createServer(async (req, res) => {
 await new Promise((r) => server.once("listening", r));
 const base = `http://127.0.0.1:${server.address().port}`;
 
-const A = 1 << 4, B = 1 << 5, SELECT = 1 << 12, START = 1 << 13, DOWN = 1 << 1;
+const UP = 1 << 0, DOWN = 1 << 1, A = 1 << 4, B = 1 << 5, SELECT = 1 << 12, START = 1 << 13;
 const only = process.argv.slice(2);
 let failed = false;
 
@@ -173,18 +173,82 @@ for (const [name, type] of [["chromium", chromium], ["firefox", firefox], ["webk
     await settle();
     assert.equal((await seen()).r2, 0);
   });
-  await step("text mode types into the game; arrows still move", async () => {
+  await step("setTextMode is a harmless no-op and nextChar returns empty", async () => {
     await reset();
     await page.evaluate(() => document.getElementById("game").contentWindow.postMessage({ test: "text", on: true }, "*"));
     await settle();
-    await page.keyboard.type("Hi");
-    await page.keyboard.press("Backspace");
-    await page.keyboard.down("ArrowDown"); await settle();
-    const s = await seen();
-    assert.equal(s.chars, "Hi\b");
-    assert.equal(s.bits & DOWN, DOWN);
-    await page.keyboard.up("ArrowDown");
+    await page.keyboard.down("KeyK"); await settle();
+    let s = await seen();
+    assert.equal(s.bits & A, A);
+    assert.equal(s.chars, "");
+    assert.equal(s.keyboardIsGamepad, true);
+    await page.keyboard.up("KeyK");
     await page.evaluate(() => document.getElementById("game").contentWindow.postMessage({ test: "text", on: false }, "*"));
+    await settle();
+  });
+  await step("IME composition (isComposing: true) still triggers bound keys", async () => {
+    await reset();
+    const prevented = await page.evaluate(() => ["KeyK", "KeyW"].map((code) => {
+      const e = new KeyboardEvent("keydown", { code, key: "Process", isComposing: true, bubbles: true, cancelable: true });
+      window.dispatchEvent(e);
+      return e.defaultPrevented;
+    }));
+    assert.deepEqual(prevented, [true, true]);
+    await settle();
+    assert.equal((await seen()).bits & (A | UP), A | UP);
+    await page.evaluate(() => ["KeyK", "KeyW"].forEach((code) => window.dispatchEvent(new KeyboardEvent("keyup", { code, key: "Process", isComposing: true, bubbles: true }))));
+    await settle();
+    assert.equal((await seen()).bits & (A | UP), 0);
+  });
+  await step("connecting a gamepad clears held keys and switches keyboard to pure text", async () => {
+    await reset();
+    await page.keyboard.down("KeyK"); await settle();
+    assert.equal((await seen()).bits & A, A);
+    assert.equal((await seen()).keyboardIsGamepad, true);
+
+    await page.evaluate(() => { window.padOn = true; });
+    await settle();
+    let s = await seen();
+    assert.equal(s.keyboardIsGamepad, false);
+    assert.equal(s.bits & A, 0, "held key is released when gamepad connects");
+
+    const prevented = await page.evaluate(() => {
+      const e = new KeyboardEvent("keydown", { code: "KeyJ", key: "j", bubbles: true, cancelable: true });
+      window.dispatchEvent(e);
+      return e.defaultPrevented;
+    });
+    assert.equal(prevented, false);
+    await settle();
+    assert.equal((await seen()).bits & B, 0);
+    await page.evaluate(() => window.dispatchEvent(new KeyboardEvent("keyup", { code: "KeyJ", key: "j", bubbles: true })));
+
+    // allowKeyboardWithPad keeps keyboard mapping active even when a gamepad is present.
+    const allowedWithPad = await page.evaluate(async () => {
+      let seenButtons = 0;
+      const h = window.createHost({ allowKeyboardWithPad: true, onState: (st) => { seenButtons = st.buttons; } });
+      window.dispatchEvent(new KeyboardEvent("keydown", { code: "KeyJ", key: "j", bubbles: true }));
+      await new Promise((r) => setTimeout(r, 80));
+      const downBits = seenButtons;
+      window.dispatchEvent(new KeyboardEvent("keyup", { code: "KeyJ", key: "j", bubbles: true }));
+      h.stop();
+      return downBits;
+    });
+    assert.equal(allowedWithPad & B, B);
+
+    await page.keyboard.up("KeyK");
+    await page.evaluate(() => { window.padOn = false; });
+    await settle();
+    assert.equal((await seen()).keyboardIsGamepad, true);
+  });
+  await step("typing inside a host page input is not intercepted", async () => {
+    await page.focus("#host-input");
+    await page.keyboard.type("kw");
+    await settle();
+    assert.equal(await page.inputValue("#host-input"), "kw");
+    assert.equal((await seen()).bits & (A | UP), 0);
+    await page.evaluate(() => document.getElementById("host-input").blur());
+    await page.mouse.click(600, 500);
+    await settle();
   });
   await step("the game sees whether the player is in front, though its frame never has the focus", async () => {
     await page.evaluate(() => window.focus());

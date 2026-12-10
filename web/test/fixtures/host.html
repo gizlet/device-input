@@ -3,8 +3,10 @@
 <title>host</title>
 <!-- A stand-in for the gizlet.io player: it owns focus and hands the state to a sandboxed game. -->
 <iframe id="game" sandbox="allow-scripts" tabindex="-1" width="320" height="240"></iframe>
+<input id="host-input" type="text" style="position:fixed;top:0;right:0">
 <script type="module">
-  import { connectFrame } from "/src/index.js";
+  import { connectFrame, createHost } from "/src/index.js";
+  window.createHost = createHost;
   const iframe = document.getElementById("game");
   iframe.src = `${location.protocol}//${location.hostname}:${location.port}/test/fixtures/guest.html`;
   iframe.addEventListener("load", () => {

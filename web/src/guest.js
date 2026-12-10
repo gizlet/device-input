@@ -8,9 +8,10 @@ import { fromBits } from "./rules.js";
  * Starts receiving the controls and returns the game's handle:
  *
  * - `poll()`: `{ buttons, presses, bits, pressBits, left, right, leftRaw,
- *   rightRaw, l2, r2, hosted }`; `presses` holds the buttons pressed since
- *   the previous poll, including ones released again.
- * - `setTextMode(on)`, `nextChar()`: typing for name fields and the like.
+ *   rightRaw, l2, r2, keyboardIsGamepad, hosted }`; `presses` holds the buttons
+ *   pressed since the previous poll, including ones released again.
+ * - `setTextMode(on)`, `nextChar()`: kept as no-ops for older games; the
+ *   keyboard is a virtual gamepad only when no controller is connected.
  * - `active()`: whether the player is in front, focused and visible. Inside the player the
  *   game's frame never has the focus, so pause on this rather than on the frame's own focus.
  * - `storage`: `getItem`, `setItem`, `removeItem` and `keys()`, like
@@ -27,10 +28,10 @@ import { fromBits } from "./rules.js";
  */
 export function guest({ target } = {}) {
   if (globalThis.gizletInput) return globalThis.gizletInput;
-  let state = { buttons: 0, presses: 0, sticks: [0, 0, 0, 0], raw: [0, 0, 0, 0], triggers: [0, 0] };
+  let state = {
+    buttons: 0, presses: 0, sticks: [0, 0, 0, 0], raw: [0, 0, 0, 0], triggers: [0, 0], keyboardIsGamepad: true,
+  };
   let presses = 0;
-  let textMode = false;
-  const text = [];
   const hosted = globalThis.parent && globalThis.parent !== globalThis;
   let local = null;
   let saves = new Map();
@@ -46,7 +47,6 @@ export function guest({ target } = {}) {
     globalThis.addEventListener("message", (event) => {
       if (event.source !== globalThis.parent || event.data?.protocol !== PROTOCOL) return;
       if (event.data.state) receive(event.data.state);
-      if (event.data.text) text.push(...event.data.text);
       if (event.data.saves && typeof event.data.saves === "object") {
         saves = new Map(Object.entries(event.data.saves).filter(([, v]) => typeof v === "string"));
         resolveReady();
@@ -54,7 +54,7 @@ export function guest({ target } = {}) {
     });
     globalThis.parent.postMessage({ protocol: PROTOCOL, hello: true }, "*");
   } else {
-    local = createHost({ target: target ?? globalThis, onState: receive, onText: (chars) => text.push(...chars) });
+    local = createHost({ target: target ?? globalThis, onState: receive });
     resolveReady();
   }
 
@@ -92,18 +92,12 @@ export function guest({ target } = {}) {
         buttons: fromBits(state.buttons), presses: fromBits(pressBits),
         left: [s[0], s[1]], right: [s[2], s[3]], leftRaw: [r[0], r[1]], rightRaw: [r[2], r[3]],
         sticks: s, raw: r, l2: state.triggers[0], r2: state.triggers[1], triggers: state.triggers,
+        keyboardIsGamepad: state.keyboardIsGamepad !== false,
         hosted: !!hosted,
       };
     },
-    setTextMode(on) {
-      on = !!on;
-      if (on === textMode) return;
-      textMode = on;
-      if (!on) text.length = 0;
-      if (local) local.setTextMode(on);
-      else globalThis.parent.postMessage({ protocol: PROTOCOL, textMode: on }, "*");
-    },
-    nextChar() { return text.shift() ?? ""; },
+    setTextMode() {},
+    nextChar() { return ""; },
     active() { return hosted ? state.active !== false : globalThis.document.hasFocus() && !globalThis.document.hidden; },
     /** On-screen buttons on a page running on its own; inside the player its shell has them. */
     press(source, button) { local?.press(source, button); },

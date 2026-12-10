@@ -484,8 +484,8 @@ impl Pad {
 /// The physical state of a frame.
 #[derive(Clone, Debug, Default)]
 pub struct Raw {
-    /// The keys held, one bit for each of [`KEYS`]. Clear it while the app
-    /// takes text, so typing does not press buttons.
+    /// The keys held, one bit for each of [`KEYS`]. Populated only when
+    /// `keyboard_is_gamepad` is true (no controller connected).
     pub keys: u128,
     pub pads: Vec<Pad>,
 }

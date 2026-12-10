@@ -28,6 +28,7 @@ int main(void) {
   gizlet_input *defaults = gizlet_input_new_mapping(NULL, 0);
   gizlet_input_resolve(defaults, key("KeyK") | key("KeyO"), 0, NULL, 0, NULL, &out);
   CHECK(out.buttons == (1u << GIZLET_INPUT_A | 1u << GIZLET_INPUT_SELECT));
+  CHECK(out.keyboard_is_gamepad == 1);
 
   /* F1 is reserved: no mapping presses a button with it. */
   int f1 = gizlet_input_key_index("F1");
@@ -45,6 +46,7 @@ int main(void) {
   CHECK(out.sticks[1] == -1.0f && out.raw[1] == -1.0f);
   CHECK(out.triggers[1] > 0.79f && out.triggers[1] < 0.81f);
   CHECK(out.guide == 0);
+  CHECK(out.keyboard_is_gamepad == 0);
 
   gizlet_input_resolve(defaults, 0, 0, NULL, 0, &pad, &out);
   CHECK(out.buttons == 0 && (out.presses & 1u << GIZLET_INPUT_B));
@@ -57,7 +59,7 @@ int main(void) {
 
   /* The reader runs with whatever devices there are (none in CI). */
   gizlet_input *input = gizlet_input_new();
-  gizlet_input_read(input, 0.0, 0, &out);
+  gizlet_input_read(input, 0.0, &out);
   gizlet_input_free(input);
 
   if (failures) return 1;
