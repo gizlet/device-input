@@ -255,17 +255,22 @@ mod leds {
     }
 
     impl LedBank {
+        #[cfg_attr(not(test), allow(dead_code))]
         pub(crate) fn from_sysfs(root: &Path) -> Self {
             let Ok(entries) = std::fs::read_dir(root) else {
                 return Self::default();
             };
-            let mut dirs: Vec<(String, PathBuf)> = entries
+            let dirs: Vec<(String, PathBuf)> = entries
                 .flatten()
                 .filter_map(|e| {
                     let path = e.path();
                     path.is_dir().then(|| (e.file_name().to_string_lossy().into_owned(), path))
                 })
                 .collect();
+            Self::from_entries(dirs)
+        }
+
+        pub(crate) fn from_entries(mut dirs: Vec<(String, PathBuf)>) -> Self {
             dirs.sort_by(|a, b| a.0.cmp(&b.0));
 
             let mut grouped: BTreeMap<(u8, String), Vec<(LedPosition, SingleChannel)>> = BTreeMap::new();
@@ -665,18 +670,23 @@ mod tests {
     use super::*;
     use std::path::PathBuf;
 
-    struct TempDir(PathBuf);
+    struct TempDir {
+        root: PathBuf,
+        entries: Vec<(String, PathBuf)>,
+    }
 
     impl TempDir {
         fn new(suffix: &str) -> Self {
             let dir = std::env::temp_dir().join(format!("gizlet-feedback-{suffix}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir).unwrap();
-            Self(dir)
+            Self { root: dir, entries: Vec::new() }
         }
 
-        fn add_led(&self, name: &str, max_brightness: u32, initial: &str, writable: bool) -> PathBuf {
-            let led_dir = self.0.join(name);
+        fn add_led(&mut self, name: &str, max_brightness: u32, initial: &str, writable: bool) -> PathBuf {
+            // Windows forbids ':' in directory names; store under an underscore-safe folder while keeping the logical LED name.
+            let dir_name = name.replace(':', "_");
+            let led_dir = self.root.join(dir_name);
             std::fs::create_dir_all(&led_dir).unwrap();
             std::fs::write(led_dir.join("max_brightness"), format!("{max_brightness}\n")).unwrap();
             let brightness = led_dir.join("brightness");
@@ -686,10 +696,11 @@ mod tests {
                 perms.set_readonly(true);
                 std::fs::set_permissions(&brightness, perms).unwrap();
             }
+            self.entries.push((name.to_string(), led_dir.clone()));
             led_dir
         }
 
-        fn add_multicolor_led(&self, name: &str, max_brightness: u32, index: &str, writable: bool) -> PathBuf {
+        fn add_multicolor_led(&mut self, name: &str, max_brightness: u32, index: &str, writable: bool) -> PathBuf {
             let led_dir = self.add_led(name, max_brightness, "0", writable);
             std::fs::write(led_dir.join("multi_index"), format!("{index}\n")).unwrap();
             let multi = led_dir.join("multi_intensity");
@@ -701,11 +712,15 @@ mod tests {
             }
             led_dir
         }
+
+        fn bank(&self) -> LedBank {
+            LedBank::from_entries(self.entries.clone())
+        }
     }
 
     impl Drop for TempDir {
         fn drop(&mut self) {
-            if let Ok(entries) = std::fs::read_dir(&self.0) {
+            if let Ok(entries) = std::fs::read_dir(&self.root) {
                 for entry in entries.flatten() {
                     for file in ["brightness", "multi_intensity"] {
                         let p = entry.path().join(file);
@@ -720,7 +735,7 @@ mod tests {
                     }
                 }
             }
-            let _ = std::fs::remove_dir_all(&self.0);
+            let _ = std::fs::remove_dir_all(&self.root);
         }
     }
 
@@ -752,7 +767,7 @@ mod tests {
 
     #[test]
     fn merges_max2_rgb_gamepad_leds_scales_and_cleans_up_on_drop() {
-        let tmp = TempDir::new("max2");
+        let mut tmp = TempDir::new("max2");
         let status = tmp.add_led("blue:status", 1, "1", true);
         let charging = tmp.add_led("red:charging", 1, "1", true);
         let red = tmp.add_led("red:gamepad", 1, "0", true);
@@ -760,7 +775,7 @@ mod tests {
         let blue = tmp.add_led("blue:gamepad", 1, "0", true);
 
         {
-            let mut bank = LedBank::from_sysfs(&tmp.0);
+            let mut bank = tmp.bank();
             assert_eq!(
                 bank.zones(),
                 vec![LedZone { position: LedPosition::All, rgb: true, max_levels: 1, writable: true }]
@@ -784,13 +799,13 @@ mod tests {
 
     #[test]
     fn untouched_and_non_writable_leds_are_preserved_on_drop() {
-        let tmp = TempDir::new("untouched");
+        let mut tmp = TempDir::new("untouched");
         let left = tmp.add_led("left:gamepad", 255, "99", true);
         let right = tmp.add_led("right:gamepad", 255, "77", true);
         let ro = tmp.add_led("center:gamepad", 255, "55", false);
 
         {
-            let mut bank = LedBank::from_sysfs(&tmp.0);
+            let mut bank = tmp.bank();
             let zones = bank.zones();
             assert_eq!(zones.len(), 3);
             assert_eq!(zones[0], LedZone { position: LedPosition::Left, rgb: false, max_levels: 255, writable: true });
@@ -817,14 +832,14 @@ mod tests {
 
     #[test]
     fn multicolor_and_pwm_zones_group_by_position_and_clear() {
-        let tmp = TempDir::new("multicolor");
+        let mut tmp = TempDir::new("multicolor");
         let left = tmp.add_multicolor_led("rgb:l", 255, "red green blue", true);
         let right_r = tmp.add_led("rgb:r_red", 255, "0", true);
         let right_g = tmp.add_led("rgb:r_green", 255, "0", true);
         let right_b = tmp.add_led("rgb:r_blue", 255, "0", true);
         let center = tmp.add_multicolor_led("rgb:c", 255, "blue green red", true);
 
-        let mut bank = LedBank::from_sysfs(&tmp.0);
+        let mut bank = tmp.bank();
         assert_eq!(
             bank.zones(),
             vec![
@@ -851,6 +866,28 @@ mod tests {
         assert_eq!(std::fs::read_to_string(left.join("multi_intensity")).unwrap(), "0 0 0");
         assert_eq!(std::fs::read_to_string(right_r.join("brightness")).unwrap(), "0");
         assert_eq!(std::fs::read_to_string(center.join("brightness")).unwrap(), "0");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn from_sysfs_reads_real_colon_led_directories() {
+        let dir = std::env::temp_dir().join(format!("gizlet-feedback-sysfs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let red = dir.join("red:gamepad");
+        std::fs::create_dir_all(&red).unwrap();
+        std::fs::write(red.join("max_brightness"), "1\n").unwrap();
+        std::fs::write(red.join("brightness"), "0\n").unwrap();
+
+        let mut bank = LedBank::from_sysfs(&dir);
+        assert_eq!(
+            bank.zones(),
+            vec![LedZone { position: LedPosition::All, rgb: false, max_levels: 1, writable: true }]
+        );
+        bank.set_all(255, 0, 0);
+        assert_eq!(std::fs::read_to_string(red.join("brightness")).unwrap(), "1");
+        drop(bank);
+        assert_eq!(std::fs::read_to_string(red.join("brightness")).unwrap(), "0");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
