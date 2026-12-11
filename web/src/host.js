@@ -21,6 +21,20 @@ const STANDARD = [
 const LEFT_TRIGGER_AXIS = 4;
 const known = new Set(KEYS);
 
+const clampUnit = (v) => (Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : 0);
+
+function hasRumbleActuator(pad) {
+  const act = pad?.vibrationActuator;
+  if (!act || typeof act.playEffect !== "function") return false;
+  return !Array.isArray(act.effects) || act.effects.includes("dual-rumble");
+}
+
+function invokeActuator(fn) {
+  try {
+    Promise.resolve(fn()).catch(() => {});
+  } catch { /* ignore unsupported or disconnected actuators */ }
+}
+
 /** A Gamepad API gamepad as a pad, by position. Only the standard mapping names buttons by position. */
 export function readGamepad(gamepad) {
   const pad = emptyPad();
@@ -54,9 +68,10 @@ const editable = (target) => target?.closest?.("input, textarea, select, [conten
  * on-screen buttons, `setConfig`, `setTextMode` (no-op for older callers),
  * `keysFor(button)`, `state()` and `stop()`.
  */
-export function createHost({
-  config, swapAB: swap = false, allowKeyboardWithPad = false, target = globalThis, onState,
-} = {}) {
+export function createHost(options = {}) {
+  const {
+    config, swapAB: swap = false, allowKeyboardWithPad = false, target = globalThis, onState,
+  } = options;
   let mapping = swapAB(config == null ? defaultConfig() : parseConfig(config), swap);
   const keys = new Set();
   const tappedKeys = new Set();
@@ -65,6 +80,8 @@ export function createHost({
   let padTaps = emptyPad();
   let lastPads = [];
   let last = "";
+  let lastRumbleCap = null;
+  let lastActive = true;
   let frame = 0;
   let current = {
     buttons: 0, presses: 0, sticks: [0, 0, 0, 0], raw: [0, 0, 0, 0], triggers: [0, 0],
@@ -73,13 +90,57 @@ export function createHost({
   // The page is in front: focused and visible. A game pauses when it is not, whatever its own frame's focus.
   const isActive = () => (globalThis.document ? globalThis.document.hasFocus() && !globalThis.document.hidden : true);
 
-  function pads() {
+  function rawGamepads() {
     const list = globalThis.navigator?.getGamepads?.() ?? [];
-    return [...list].filter((g) => g && g.connected !== false && g.mapping === "standard").map(readGamepad);
+    return [...list].filter((g) => g && g.connected !== false);
+  }
+
+  function pads() {
+    return rawGamepads().filter((g) => g.mapping === "standard").map(readGamepad);
+  }
+
+  function rumbleActuators() {
+    return rawGamepads().filter(hasRumbleActuator).map((g) => g.vibrationActuator);
+  }
+
+  function capabilities() {
+    return { rumble: rumbleActuators().length > 0, ledCount: 0 };
+  }
+
+  function stopRumble() {
+    for (const pad of rawGamepads()) {
+      if (typeof pad.vibrationActuator?.reset === "function") {
+        invokeActuator(() => pad.vibrationActuator.reset());
+      }
+    }
+  }
+
+  function rumble(strong = 1, weak = 1, durationMs = 200) {
+    const s = clampUnit(strong);
+    const w = clampUnit(weak);
+    const duration = Number.isFinite(durationMs) ? Math.max(0, Math.round(durationMs)) : 0;
+    if (duration === 0 || (s <= 0 && w <= 0)) {
+      stopRumble();
+      return;
+    }
+    for (const act of rumbleActuators()) {
+      invokeActuator(() => act.playEffect("dual-rumble", {
+        startDelay: 0, duration, strongMagnitude: s, weakMagnitude: w,
+      }));
+    }
   }
 
   function tick() {
     const now = pads();
+    const caps = capabilities();
+    if (caps.rumble !== lastRumbleCap) {
+      lastRumbleCap = caps.rumble;
+      options.onCapabilities?.(caps);
+    }
+    const active = isActive();
+    if (!active && lastActive) stopRumble();
+    lastActive = active;
+    options.onTick?.();
     const hasPad = now.length > 0;
     const useKeys = allowKeyboardWithPad || !hasPad;
     if (!useKeys && (keys.size || tappedKeys.size)) {
@@ -112,7 +173,7 @@ export function createHost({
       // An on-screen L2 or R2 held is a trigger pulled all the way.
       triggers: mapped.triggers.map((v, i) => (touchBits >> (L2_BIT + i)) & 1 ? 1 : v),
       keyboardIsGamepad: !hasPad,
-      active: isActive(),
+      active,
     };
     const key = JSON.stringify({ ...current, presses: 0 });
     if (key !== last || presses) {
@@ -126,6 +187,8 @@ export function createHost({
     keys.clear();
     touch.clear();
   }
+
+  const onDeactivate = () => { clear(); stopRumble(); };
 
   function onKey(event) {
     // A release always releases, even with a modifier now held (K, then Ctrl, then K up).
@@ -148,10 +211,15 @@ export function createHost({
     }
   }
 
-  const onVisibility = () => { if (globalThis.document?.hidden) clear(); };
+  const onVisibility = () => {
+    if (globalThis.document?.hidden) {
+      lastActive = false;
+      onDeactivate();
+    }
+  };
   target.addEventListener("keydown", onKey, true);
   target.addEventListener("keyup", onKey, true);
-  globalThis.addEventListener?.("blur", clear);
+  globalThis.addEventListener?.("blur", onDeactivate);
   globalThis.document?.addEventListener("visibilitychange", onVisibility);
   tick();
 
@@ -173,12 +241,16 @@ export function createHost({
     },
     config() { return mapping; },
     state() { return current; },
+    capabilities,
+    rumble,
+    stopRumble,
     stop() {
+      stopRumble();
       globalThis.cancelAnimationFrame?.(frame);
       clearTimeout(frame);
       target.removeEventListener("keydown", onKey, true);
       target.removeEventListener("keyup", onKey, true);
-      globalThis.removeEventListener?.("blur", clear);
+      globalThis.removeEventListener?.("blur", onDeactivate);
       globalThis.document?.removeEventListener("visibilitychange", onVisibility);
     },
   };
@@ -186,7 +258,7 @@ export function createHost({
 
 /**
  * Connects a host to a game iframe: each state goes to the frame, and the
- * frame's requests (saves) come back. The frame is sandboxed
+ * frame's requests (saves, rumble) come back. The frame is sandboxed
  * without allow-same-origin, so its origin is opaque and messages use "*";
  * only messages from the frame's own window are accepted.
  *
@@ -196,17 +268,35 @@ export function createHost({
  */
 export function connectFrame(iframe, options = {}) {
   const post = (message) => iframe.contentWindow?.postMessage({ protocol: PROTOCOL, ...message }, "*");
-  const host = createHost({
+  let frameSeen = false;
+  let host;
+  host = createHost({
     ...options,
     onState(state) { post({ state }); options.onState?.(state); },
+    onCapabilities(capabilities) { post({ capabilities }); options.onCapabilities?.(capabilities); },
+    onTick() {
+      if (frameSeen && (!iframe.isConnected || !iframe.contentWindow)) {
+        frameSeen = false;
+        host.stopRumble();
+      }
+      options.onTick?.();
+    },
   });
   const storage = options.storage;
   let saves = {};
   function onMessage(event) {
     if (event.source !== iframe.contentWindow || event.data?.protocol !== PROTOCOL) return;
     if (event.data.hello) {
+      frameSeen = Boolean(iframe.isConnected);
       saves = { ...(storage?.load() ?? {}) };
-      post({ state: host.state(), saves });
+      post({ state: host.state(), capabilities: host.capabilities(), saves });
+    }
+    if (event.data.rumble && typeof event.data.rumble === "object") {
+      const { strong, weak, durationMs } = event.data.rumble;
+      host.rumble(strong, weak, durationMs);
+    }
+    if (event.data.stopRumble) {
+      host.stopRumble();
     }
     const change = event.data.save;
     if (change && typeof change.key === "string" && (typeof change.value === "string" || change.value === null)) {

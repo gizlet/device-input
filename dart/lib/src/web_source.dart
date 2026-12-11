@@ -1,9 +1,11 @@
 import 'dart:async';
 import 'dart:js_interop';
+import 'dart:js_interop_unsafe';
 import 'dart:ui' show Offset;
 
 import 'package:web/web.dart' as web;
 
+import 'feedback.dart' show GizletInputCapabilities;
 import 'state.dart';
 
 /// gizlet-input's game side, which the page creates with `guest()` and keeps
@@ -56,4 +58,63 @@ Stream<GizletInputState>? source() {
     onCancel: () => web.window.cancelAnimationFrame(frame),
   );
   return out.stream;
+}
+
+extension type _WebCaps(JSObject _) implements JSObject {
+  external bool? get rumble;
+}
+
+bool _hasFn(JSObject obj, String name) => obj[name].typeofEquals('function');
+
+GizletInputCapabilities? capabilities() {
+  final guest = _guest;
+  if (guest == null || !_hasFn(guest, 'capabilities')) return GizletInputCapabilities.none;
+  final raw = guest.callMethod('capabilities'.toJS);
+  if (raw is! JSObject) return GizletInputCapabilities.none;
+  final hasRumble = (raw as _WebCaps).rumble == true;
+  return GizletInputCapabilities(
+    rumble: hasRumble,
+    rumbleDevices: hasRumble ? 1 : 0,
+    leds: const [],
+  );
+}
+
+bool rumble(double strong, double weak, int durationMs) {
+  final guest = _guest;
+  if (guest != null && _hasFn(guest, 'rumble')) {
+    guest.callMethod('rumble'.toJS, strong.toJS, weak.toJS, durationMs.toJS);
+  }
+  return true;
+}
+
+bool stopRumble() {
+  final guest = _guest;
+  if (guest != null && _hasFn(guest, 'stopRumble')) {
+    guest.callMethod('stopRumble'.toJS);
+  }
+  return true;
+}
+
+bool setLed(int r, int g, int b) {
+  final guest = _guest;
+  if (guest != null && _hasFn(guest, 'setLed')) {
+    guest.callMethod('setLed'.toJS, r.toJS, g.toJS, b.toJS);
+  }
+  return true;
+}
+
+bool setLedZone(int zone, int r, int g, int b) {
+  final guest = _guest;
+  if (guest != null && _hasFn(guest, 'setLedZone')) {
+    guest.callMethod('setLedZone'.toJS, zone.toJS, r.toJS, g.toJS, b.toJS);
+  }
+  return true;
+}
+
+bool clearLeds() {
+  final guest = _guest;
+  if (guest != null && _hasFn(guest, 'clearLeds')) {
+    guest.callMethod('clearLeds'.toJS);
+  }
+  return true;
 }

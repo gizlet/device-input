@@ -3,7 +3,7 @@
 //! static library with
 //! `cargo rustc --release --features capi,evdev --crate-type staticlib`.
 
-use crate::{bits, key_index, position_index, Frame, Input, InputConfig, Pad, Raw, GUIDE};
+use crate::{bits, key_index, position_index, Capabilities, Frame, Input, InputConfig, Pad, Raw, GUIDE};
 use std::ffi::{c_char, c_int, CStr};
 
 /// One frame of controls, as `gizlet_input_state` in the header.
@@ -41,6 +41,46 @@ pub struct GizletInputState {
 pub struct GizletInputPad {
     pub buttons: [u8; 17],
     pub axes: [f32; 6],
+}
+
+/// One gamepad LED zone, as `gizlet_led_zone` in the header.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GizletLedZone {
+    pub position: u8,
+    pub rgb: u8,
+    pub max_levels: u16,
+    pub writable: u8,
+}
+
+/// Device feedback capabilities, as `gizlet_input_caps` in the header.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GizletInputCaps {
+    pub rumble: u8,
+    pub rumble_devices: u8,
+    pub led_count: u8,
+    pub leds: [GizletLedZone; 8],
+}
+
+impl From<&Capabilities> for GizletInputCaps {
+    fn from(caps: &Capabilities) -> Self {
+        let mut out = GizletInputCaps {
+            rumble: caps.rumble as u8,
+            rumble_devices: caps.rumble_devices.min(u8::MAX as usize) as u8,
+            led_count: caps.leds.len().min(8) as u8,
+            leds: [GizletLedZone::default(); 8],
+        };
+        for (dst, src) in out.leds.iter_mut().zip(caps.leds.iter().take(8)) {
+            *dst = GizletLedZone {
+                position: src.position as u8,
+                rgb: src.rgb as u8,
+                max_levels: src.max_levels,
+                writable: src.writable as u8,
+            };
+        }
+        out
+    }
 }
 
 impl From<&GizletInputPad> for Pad {
@@ -201,7 +241,86 @@ pub unsafe extern "C" fn gizlet_input_position_index(name: *const c_char) -> c_i
     index_of(name, position_index)
 }
 
-/// This library's version, such as "2.0.0".
+/// Queries the currently available rumble and gamepad LED capabilities.
+///
+/// # Safety
+///
+/// `input` is null or came from `gizlet_input_new*`; `out` is null or points
+/// to a `gizlet_input_caps`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gizlet_input_caps_get(input: *const Input, out: *mut GizletInputCaps) {
+    let Some(out) = (unsafe { out.as_mut() }) else {
+        return;
+    };
+    let Some(input) = (unsafe { input.as_ref() }) else {
+        *out = GizletInputCaps::default();
+        return;
+    };
+    *out = GizletInputCaps::from(&input.capabilities());
+}
+
+/// Plays a dual-motor rumble effect (`strong` and `weak` in `0..=1`) for
+/// `duration_ms` milliseconds.
+///
+/// # Safety
+///
+/// `input` is null or came from `gizlet_input_new*`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gizlet_input_rumble(input: *mut Input, strong: f32, weak: f32, duration_ms: u32) {
+    if let Some(input) = unsafe { input.as_mut() } {
+        input.rumble(strong, weak, duration_ms);
+    }
+}
+
+/// Stops any active rumble effect.
+///
+/// # Safety
+///
+/// `input` is null or came from `gizlet_input_new*`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gizlet_input_stop_rumble(input: *mut Input) {
+    if let Some(input) = unsafe { input.as_mut() } {
+        input.stop_rumble();
+    }
+}
+
+/// Sets every writable gamepad LED zone to `(r, g, b)`.
+///
+/// # Safety
+///
+/// `input` is null or came from `gizlet_input_new*`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gizlet_input_set_led(input: *mut Input, r: u8, g: u8, b: u8) {
+    if let Some(input) = unsafe { input.as_mut() } {
+        input.set_led(r, g, b);
+    }
+}
+
+/// Sets one gamepad LED `zone` to `(r, g, b)`.
+///
+/// # Safety
+///
+/// `input` is null or came from `gizlet_input_new*`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gizlet_input_set_led_zone(input: *mut Input, zone: u8, r: u8, g: u8, b: u8) {
+    if let Some(input) = unsafe { input.as_mut() } {
+        input.set_led_zone(zone as usize, r, g, b);
+    }
+}
+
+/// Turns off all writable gamepad LED zones.
+///
+/// # Safety
+///
+/// `input` is null or came from `gizlet_input_new*`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gizlet_input_clear_leds(input: *mut Input) {
+    if let Some(input) = unsafe { input.as_mut() } {
+        input.clear_leds();
+    }
+}
+
+/// This library's version, such as "2.1.0".
 #[unsafe(no_mangle)]
 pub extern "C" fn gizlet_input_version() -> *const c_char {
     concat!(env!("CARGO_PKG_VERSION"), "\0").as_ptr().cast()
@@ -275,5 +394,45 @@ mod tests {
         assert_eq!(unsafe { gizlet_input_position_index(c"guide".as_ptr()) }, GUIDE as c_int);
         let version = unsafe { CStr::from_ptr(gizlet_input_version()) };
         assert_eq!(version.to_str().unwrap(), env!("CARGO_PKG_VERSION"));
+    }
+
+    #[test]
+    fn feedback_capi_is_null_safe_and_converts_caps() {
+        let caps = Capabilities {
+            rumble: true,
+            rumble_devices: 2,
+            leds: vec![crate::LedZone {
+                position: crate::LedPosition::Left,
+                rgb: true,
+                max_levels: 255,
+                writable: true,
+            }],
+        };
+        let c_caps = GizletInputCaps::from(&caps);
+        assert_eq!(c_caps.rumble, 1);
+        assert_eq!(c_caps.rumble_devices, 2);
+        assert_eq!(c_caps.led_count, 1);
+        assert_eq!(c_caps.leds[0], GizletLedZone { position: 1, rgb: 1, max_levels: 255, writable: 1 });
+
+        let input = gizlet_input_new();
+        let mut queried = GizletInputCaps { rumble: 1, rumble_devices: 9, led_count: 7, ..Default::default() };
+        unsafe {
+            gizlet_input_caps_get(std::ptr::null(), &mut queried);
+            assert_eq!(queried, GizletInputCaps::default());
+            gizlet_input_caps_get(input, std::ptr::null_mut());
+            gizlet_input_caps_get(input, &mut queried);
+            assert!(queried.led_count <= 8);
+            gizlet_input_rumble(std::ptr::null_mut(), 1.0, 1.0, 50);
+            gizlet_input_rumble(input, 0.5, 0.25, 100);
+            gizlet_input_stop_rumble(std::ptr::null_mut());
+            gizlet_input_stop_rumble(input);
+            gizlet_input_set_led(std::ptr::null_mut(), 255, 0, 0);
+            gizlet_input_set_led(input, 255, 0, 0);
+            gizlet_input_set_led_zone(std::ptr::null_mut(), 0, 0, 255, 0);
+            gizlet_input_set_led_zone(input, 0, 0, 255, 0);
+            gizlet_input_clear_leds(std::ptr::null_mut());
+            gizlet_input_clear_leds(input);
+            gizlet_input_free(input);
+        }
     }
 }

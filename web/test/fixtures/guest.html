@@ -23,6 +23,7 @@
     seen.keyboardIsGamepad = s.keyboardIsGamepad;
     seen.hosted = s.hosted;
     seen.active = input.active();
+    seen.caps = input.capabilities();
     for (let c = input.nextChar(); c; c = input.nextChar()) seen.chars += c;
     seen.cookie = cookie;
     seen.storage = storage;
@@ -33,5 +34,13 @@
   window.addEventListener("message", (event) => {
     if (event.data?.test === "text") input.setTextMode(event.data.on);
     if (event.data?.test === "reset") { seen.presses = 0; seen.chars = ""; }
+    if (event.data?.test === "rumble") input.rumble(event.data.strong, event.data.weak, event.data.durationMs);
+    if (event.data?.test === "stopRumble") input.stopRumble();
+    if (event.data?.test === "leds") {
+      input.setLed(255, 0, 0);
+      input.setLedZone(0, 0, 255, 0);
+      input.clearLeds();
+      seen.ledsOk = true;
+    }
   });
 </script>

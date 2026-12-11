@@ -15,6 +15,7 @@
 library;
 
 export 'src/button.dart';
+export 'src/feedback.dart';
 export 'src/input.dart';
 export 'src/scope.dart';
 export 'src/state.dart';

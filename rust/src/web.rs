@@ -6,8 +6,9 @@
 //! the player (a local `./scripts/dev.sh web`), from the page's own reader
 //! with the defaults.
 
+use crate::feedback::clamp_unit;
 use crate::input::{Extras, Frame};
-use crate::{Mapped, BUTTONS};
+use crate::{Capabilities, Mapped, BUTTONS};
 
 /// What `gizlet_input_v1` writes.
 #[repr(C)]
@@ -30,6 +31,28 @@ struct State {
 
 extern "C" {
     fn gizlet_input_v1(state: *mut State) -> i32;
+    fn gizlet_input_caps_v1() -> u32;
+    fn gizlet_input_rumble_v1(strong: f32, weak: f32, duration_ms: u32);
+    fn gizlet_input_stop_rumble_v1();
+}
+
+pub(crate) fn capabilities() -> Capabilities {
+    let devices = unsafe { gizlet_input_caps_v1() } as usize;
+    Capabilities { rumble: devices > 0, rumble_devices: devices, leds: Vec::new() }
+}
+
+pub(crate) fn rumble(strong: f32, weak: f32, duration_ms: u32) {
+    let s = clamp_unit(strong);
+    let w = clamp_unit(weak);
+    if duration_ms == 0 || (s <= 0.0 && w <= 0.0) {
+        stop_rumble();
+    } else {
+        unsafe { gizlet_input_rumble_v1(s, w, duration_ms) };
+    }
+}
+
+pub(crate) fn stop_rumble() {
+    unsafe { gizlet_input_stop_rumble_v1() };
 }
 
 pub(crate) fn frame() -> Frame {

@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gizlet_device_input/gizlet_device_input.dart';
@@ -137,4 +138,83 @@ void main() {
     expect(moves.length, count, reason: 'released: no more repeats');
     await states.close();
   });
+
+  test('GizletInputCapabilities decodes runner maps and defaults safely', () {
+    final caps = GizletInputCapabilities.fromMessage({
+      'rumble': true,
+      'rumbleDevices': 2,
+      'leds': [
+        {'position': 1, 'rgb': true, 'maxLevels': 255, 'writable': true},
+        {'position': 'right', 'rgb': false, 'max_levels': 1, 'writable': false},
+      ],
+    });
+    expect(caps.rumble, isTrue);
+    expect(caps.rumbleDevices, 2);
+    expect(caps.ledCount, 2);
+    expect(
+      caps.leds[0],
+      const GizletLedZone(position: GizletLedPosition.left, rgb: true, maxLevels: 255, writable: true),
+    );
+    expect(
+      caps.leds[1],
+      const GizletLedZone(position: GizletLedPosition.right, rgb: false, maxLevels: 1, writable: false),
+    );
+    expect(GizletInputCapabilities.fromMessage('bad'), GizletInputCapabilities.none);
+  });
+
+  test('GizletFeedback calls runner channel and degrades safely when missing', () async {
+    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(GizletFeedback.channel, null);
+    expect(await GizletFeedback.capabilities(), GizletInputCapabilities.none);
+    await GizletFeedback.rumble();
+    await GizletFeedback.stopRumble();
+    await GizletFeedback.setLed(r: 255, g: 0, b: 0);
+    await GizletFeedback.setLedZone(zone: 0, r: 0, g: 255, b: 0);
+    await GizletFeedback.clearLeds();
+
+    final calls = <MethodCall>[];
+    messenger.setMockMethodCallHandler(GizletFeedback.channel, (call) async {
+      calls.add(call);
+      if (call.method == 'capabilities') {
+        return {
+          'rumble': true,
+          'rumbleDevices': 1,
+          'leds': [
+            {'position': 0, 'rgb': true, 'maxLevels': 1, 'writable': true},
+          ],
+        };
+      }
+      return null;
+    });
+
+    final caps = await GizletFeedback.capabilities();
+    expect(caps.rumble, isTrue);
+    expect(caps.rumbleDevices, 1);
+    expect(caps.ledCount, 1);
+    expect(caps.leds.first.position, GizletLedPosition.all);
+
+    await GizletFeedback.rumble(strong: 1.5, weak: -0.2, durationMs: 300);
+    await GizletFeedback.rumble(strong: 0.0, weak: 0.0, durationMs: 100);
+    await GizletFeedback.rumble(strong: 0.5, weak: 0.5, durationMs: 0);
+    await GizletFeedback.stopRumble();
+    await GizletFeedback.setLed(r: 300, g: -5, b: 128);
+    await GizletFeedback.setLedZone(zone: 0, r: 10, g: 20, b: 30);
+    await GizletFeedback.setLedZone(zone: -1, r: 10, g: 20, b: 30);
+    await GizletFeedback.clearLeds();
+
+    expect(calls.map((c) => c.method).toList(), [
+      'capabilities',
+      'rumble',
+      'stopRumble',
+      'stopRumble',
+      'stopRumble',
+      'setLed',
+      'setLedZone',
+      'clearLeds',
+    ]);
+    expect(calls[1].arguments, {'strong': 1.0, 'weak': 0.0, 'durationMs': 300});
+    expect(calls[5].arguments, {'r': 255, 'g': 0, 'b': 128});
+    expect(calls[6].arguments, {'zone': 0, 'r': 10, 'g': 20, 'b': 30});
+    messenger.setMockMethodCallHandler(GizletFeedback.channel, null);
+  }, testOn: 'vm');
 }

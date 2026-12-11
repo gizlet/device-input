@@ -35,7 +35,13 @@ for (const [name, type] of [["chromium", chromium], ["firefox", firefox], ["webk
   page.on("pageerror", (e) => errors.push(e.message));
   // A fake standard gamepad the test can press.
   await page.addInitScript(() => {
-    window.fakePad = { buttons: Array.from({ length: 17 }, () => ({ pressed: false, value: 0 })), axes: [0, 0, 0, 0], mapping: "standard", connected: true };
+    window.rumbleLog = [];
+    window.fakePad = {
+      buttons: Array.from({ length: 17 }, () => ({ pressed: false, value: 0 })),
+      axes: [0, 0, 0, 0],
+      mapping: "standard",
+      connected: true,
+    };
     window.padOn = false;
     navigator.getGamepads = () => (window.padOn ? [window.fakePad] : []);
     window.addEventListener("message", (event) => { if (event.data?.test) window.seen = event.data.test; });
@@ -277,6 +283,109 @@ for (const [name, type] of [["chromium", chromium], ["firefox", firefox], ["webk
     const s = await solo.evaluate(() => window.seen);
     assert.equal(s.hosted, false);
     assert.equal(s.bits & A, A);
+    await solo.close();
+  });
+  await step("rumble capabilities, play, stop, LED no-ops, and auto-stop on blur/visibility/disconnect", async () => {
+    assert.deepEqual((await seen()).caps, { rumble: false, ledCount: 0 });
+    await page.evaluate(() => {
+      window.rumbleLog = [];
+      window.fakePad.vibrationActuator = {
+        effects: ["dual-rumble"],
+        playEffect(type, params) { window.rumbleLog.push(["play", type, params]); return Promise.resolve("complete"); },
+        reset() { window.rumbleLog.push(["reset"]); return Promise.resolve("complete"); },
+      };
+      window.padOn = true;
+    });
+    await settle();
+    assert.deepEqual((await seen()).caps, { rumble: true, ledCount: 0 });
+
+    await page.evaluate(() => {
+      document.getElementById("game").contentWindow.postMessage({ test: "rumble", strong: 0.75, weak: 0.25, durationMs: 300 }, "*");
+      document.getElementById("game").contentWindow.postMessage({ test: "leds" }, "*");
+    });
+    await settle();
+    assert.equal((await seen()).ledsOk, true);
+    let log = await page.evaluate(() => window.rumbleLog);
+    assert.deepEqual(log, [["play", "dual-rumble", { startDelay: 0, duration: 300, strongMagnitude: 0.75, weakMagnitude: 0.25 }]]);
+
+    await page.evaluate(() => {
+      window.rumbleLog = [];
+      document.getElementById("game").contentWindow.postMessage({ test: "stopRumble" }, "*");
+    });
+    await settle();
+    assert.deepEqual(await page.evaluate(() => window.rumbleLog), [["reset"]]);
+
+    // Auto-stop on blur
+    await page.evaluate(() => {
+      window.rumbleLog = [];
+      document.getElementById("game").contentWindow.postMessage({ test: "rumble", strong: 1, weak: 0.5, durationMs: 400 }, "*");
+    });
+    await settle();
+    await page.evaluate(() => { window.rumbleLog = []; window.dispatchEvent(new Event("blur")); });
+    await settle();
+    assert.deepEqual(await page.evaluate(() => window.rumbleLog), [["reset"]]);
+
+    // Auto-stop on visibilitychange (hidden)
+    await page.evaluate(() => {
+      window.rumbleLog = [];
+      document.getElementById("game").contentWindow.postMessage({ test: "rumble", strong: 0.6, weak: 0.3, durationMs: 400 }, "*");
+    });
+    await settle();
+    await page.evaluate(() => {
+      window.rumbleLog = [];
+      Object.defineProperty(document, "hidden", { value: true, configurable: true });
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    await settle();
+    assert.deepEqual(await page.evaluate(() => window.rumbleLog), [["reset"]]);
+    await page.evaluate(() => { delete document.hidden; });
+    await settle();
+
+    // Auto-stop when frame disconnects / host stops
+    await page.evaluate(() => {
+      window.rumbleLog = [];
+      document.getElementById("game").contentWindow.postMessage({ test: "rumble", strong: 0.5, weak: 0.5, durationMs: 400 }, "*");
+    });
+    await settle();
+    await page.evaluate(() => {
+      window.rumbleLog = [];
+      document.getElementById("game").remove();
+    });
+    await settle();
+    assert.deepEqual(await page.evaluate(() => window.rumbleLog), [["reset"]]);
+    await page.evaluate(() => { window.host.stop(); window.padOn = false; });
+
+    // Standalone guest page reads capabilities and triggers rumble without host
+    const solo = await browser.newPage();
+    await solo.addInitScript(() => {
+      window.soloLog = [];
+      window.soloPad = {
+        buttons: Array.from({ length: 17 }, () => ({ pressed: false, value: 0 })),
+        axes: [0, 0, 0, 0],
+        mapping: "standard",
+        connected: true,
+        vibrationActuator: {
+          effects: ["dual-rumble"],
+          playEffect(type, params) { window.soloLog.push(["play", type, params]); return Promise.resolve("complete"); },
+          reset() { window.soloLog.push(["reset"]); return Promise.resolve("complete"); },
+        },
+      };
+      navigator.getGamepads = () => [window.soloPad];
+    });
+    await solo.goto(`${base}/test/fixtures/guest.html`);
+    await solo.waitForFunction(() => window.seen);
+    assert.deepEqual(await solo.evaluate(() => window.seen.caps), { rumble: true, ledCount: 0 });
+    await solo.evaluate(() => {
+      window.gizletInput.rumble(0.5, 0.25, 150);
+      window.gizletInput.stopRumble();
+      window.gizletInput.setLed(1, 2, 3);
+      window.gizletInput.setLedZone(0, 1, 2, 3);
+      window.gizletInput.clearLeds();
+    });
+    assert.deepEqual(await solo.evaluate(() => window.soloLog), [
+      ["play", "dual-rumble", { startDelay: 0, duration: 150, strongMagnitude: 0.5, weakMagnitude: 0.25 }],
+      ["reset"],
+    ]);
     await solo.close();
   });
   await step("no page errors", async () => assert.deepEqual(errors, []));

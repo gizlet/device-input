@@ -116,12 +116,25 @@ fn hat(code: usize, value: i32) -> Option<&'static str> {
 }
 
 /// `_IOC(_IOC_READ, 'E', nr, size)`.
-fn eviocg(nr: u64, size: usize) -> u64 {
+pub(crate) fn eviocg(nr: u64, size: usize) -> u64 {
     (2 << 30) | ((size as u64) << 16) | ((b'E' as u64) << 8) | nr
 }
 
-fn bit(bits: &[u8], n: usize) -> bool {
+pub(crate) fn bit(bits: &[u8], n: usize) -> bool {
     bits.get(n / 8).is_some_and(|b| b & (1 << (n % 8)) != 0)
+}
+
+pub(crate) fn sorted_event_paths(dir_path: &std::path::Path) -> Vec<String> {
+    let Ok(dir) = std::fs::read_dir(dir_path) else {
+        return Vec::new();
+    };
+    let mut paths: Vec<String> = dir
+        .flatten()
+        .map(|e| e.path().to_string_lossy().into_owned())
+        .filter(|p| p.rsplit('/').next().is_some_and(|n| n.starts_with("event")))
+        .collect();
+    paths.sort();
+    paths
 }
 
 #[derive(Clone, Copy, Default)]
@@ -383,16 +396,7 @@ impl Evdev {
     }
 
     fn scan(&mut self, dir_path: &std::path::Path) {
-        let Ok(dir) = std::fs::read_dir(dir_path) else {
-            return;
-        };
-        let mut paths: Vec<String> = dir
-            .flatten()
-            .map(|e| e.path().to_string_lossy().into_owned())
-            .filter(|p| p.rsplit('/').next().is_some_and(|n| n.starts_with("event")))
-            .collect();
-        paths.sort();
-        for path in paths {
+        for path in sorted_event_paths(dir_path) {
             if !self.devices.iter().any(|d| d.path == path) {
                 if let Some(d) = Device::open(&path) {
                     self.devices.push(d);

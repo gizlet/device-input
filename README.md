@@ -79,7 +79,7 @@ Each frame:
 
 ```toml
 [dependencies]
-gizlet-device-input = { git = "https://github.com/gizlet/device-input", tag = "v2.0.0", features = ["raylib"] }
+gizlet-device-input = { git = "https://github.com/gizlet/device-input", tag = "v2.1.0", features = ["raylib"] }
 ```
 
 Features: `raylib` reads the keyboard and raylib's gamepads; `evdev` reads the handheld's own devices on Linux (Gizlet OS), which then replace raylib's view of the same gamepad, and reports the volume and power keys apart.
@@ -96,6 +96,8 @@ loop {
 ```
 
 On `wasm32-unknown-emscripten` the same `Input::read` takes the state the gizlet.io player computed: link [`web/src/emscripten.js`](web/src/emscripten.js) with `--js-library` and load the web module on the page (below).
+
+**Feedback (rumble & gamepad LEDs).** `input.capabilities()` reports `rumble`, `rumble_devices`, and `leds` (`LedZone`s on Linux `evdev` from `/sys/class/leds/`). Call `input.rumble(strong, weak, duration_ms)`, `input.stop_rumble()`, `input.set_led(r, g, b)`, `input.set_led_zone(zone, r, g, b)`, and `input.clear_leds()`; dropping `Input` stops rumble and zeros any touched gamepad LEDs.
 
 ## C
 
@@ -114,7 +116,7 @@ if (state.buttons & 1u << GIZLET_INPUT_A || state.presses & 1u << GIZLET_INPUT_A
 gizlet_input_free(input);
 ```
 
-A program that reads its own devices passes their state to `gizlet_input_resolve` instead: the keys held as bits (`gizlet_input_key_index`) and its controllers as `gizlet_input_pad`s, by SDL position (`gizlet_input_position_index`). [`rust/tests/capi.c`](rust/tests/capi.c) uses each call.
+A program that reads its own devices passes their state to `gizlet_input_resolve` instead: the keys held as bits (`gizlet_input_key_index`) and its controllers as `gizlet_input_pad`s, by SDL position (`gizlet_input_position_index`). [`rust/tests/capi.c`](rust/tests/capi.c) uses each call. Feedback capabilities and controls use `gizlet_input_caps_get`, `gizlet_input_rumble`, `gizlet_input_stop_rumble`, `gizlet_input_set_led`, `gizlet_input_set_led_zone`, and `gizlet_input_clear_leds`.
 
 ## Web
 
@@ -135,6 +137,8 @@ The module is served from `https://gizlet.io/sdk/input/1.js` (the latest 1.x) an
 
 **Pausing.** The game frame never has the focus inside the player, so a game that pauses in the background asks `guest().active()`: true while the player page is focused and visible. On a page of its own it is the page's own focus.
 
+**Feedback.** `guest().capabilities()` returns `{ rumble, ledCount }`; `guest().rumble(strong, weak, durationMs)` and `guest().stopRumble()` drive the host's Gamepad `vibrationActuator` (automatically stopped on blur, hide, or disconnect), while `setLed`, `setLedZone`, and `clearLeds` are safe no-ops.
+
 **Saves.** A sandboxed game frame has no `localStorage`, so the player keeps each game's saves: `guest().storage` has `getItem`, `setItem` and `removeItem`, filled from the player once `guest().ready` resolves. A page running on its own reads and writes its own `localStorage` through the same calls. `connectFrame(iframe, { storage: { load, save } })` decides where the player keeps them; one game gets at most two million characters.
 
 ## Flutter
@@ -142,10 +146,10 @@ The module is served from `https://gizlet.io/sdk/input/1.js` (the latest 1.x) an
 ```yaml
 dependencies:
   gizlet_device_input:
-    git: { url: https://github.com/gizlet/device-input, ref: v2.0.0, path: dart }
+    git: { url: https://github.com/gizlet/device-input, ref: v2.1.0, path: dart }
 ```
 
-Wrap the app in `GizletInputScope`: each Gizlet button press becomes a `GizletButtonIntent` at the focused widget, and unhandled, the D-pad moves the focus and A activates, so a Flutter UI built for focus works with Gizlet's controls. `onState` and `GizletInput.instance.states` give the sticks and triggers. On Gizlet OS the states come from flutter_gizlet's runner on the event channel `gizlet/input` (maps with `buttons`, `presses`, `sticks`, `raw`, `triggers`, `active`, as the web module's messages); in a browser, from gizlet-input's `guest()`, which the page must load before the app starts.
+Wrap the app in `GizletInputScope`: each Gizlet button press becomes a `GizletButtonIntent` at the focused widget, and unhandled, the D-pad moves the focus and A activates, so a Flutter UI built for focus works with Gizlet's controls. `onState` and `GizletInput.instance.states` give the sticks and triggers. On Gizlet OS the states come from flutter_gizlet's runner on the event channel `gizlet/input` (maps with `buttons`, `presses`, `sticks`, `raw`, `triggers`, `active`, as the web module's messages); in a browser, from gizlet-input's `guest()`, which the page must load before the app starts. `GizletFeedback` provides `capabilities()`, `rumble(...)`, `stopRumble()`, `setLed(...)`, `setLedZone(...)`, and `clearLeds()` over `gizlet/feedback` on native runners or `guest()` in a browser.
 
 ## Development
 

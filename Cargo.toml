@@ -1,6 +1,6 @@
 [package]
 name = "gizlet-device-input"
-version = "2.0.0"
+version = "2.1.0"
 description = "Gizlet's keyboard and controller mapping: the Gizlet buttons from the keyboard, controllers and the handheld's own devices"
 edition = "2021"
 license = "MIT"
