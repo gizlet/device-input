@@ -72,6 +72,22 @@ typedef struct gizlet_input_pad {
 
 typedef struct gizlet_input gizlet_input;
 
+/* One addressable gamepad or handheld LED zone. */
+typedef struct gizlet_led_zone {
+  uint8_t position;    /* 0=all, 1=left, 2=right, 3=center */
+  uint8_t rgb;         /* 1=RGB, 0=mono */
+  uint16_t max_levels; /* 1 or 255 */
+  uint8_t writable;    /* 1=writable, 0=read-only */
+} gizlet_led_zone;
+
+/* Feedback capabilities available on this device. */
+typedef struct gizlet_input_caps {
+  uint8_t rumble;
+  uint8_t rumble_devices;
+  uint8_t led_count;
+  gizlet_led_zone leds[8];
+} gizlet_input_caps;
+
 /* The mapping the Launcher passed in GIZLET_INPUT_CONFIG, or the defaults,
  * with GIZLET_SWAP_AB applied. */
 gizlet_input *gizlet_input_new(void);
@@ -100,7 +116,25 @@ int gizlet_input_key_index(const char *name);
 /* A controller button's index in gizlet_input_pad.buttons by position name, or -1. */
 int gizlet_input_position_index(const char *name);
 
-/* The library's version, such as "2.0.0". */
+/* Queries the currently available rumble and gamepad LED capabilities. */
+void gizlet_input_caps_get(const gizlet_input *input, gizlet_input_caps *out);
+
+/* Plays a dual-motor rumble effect (strong/weak in 0..1) for duration_ms. */
+void gizlet_input_rumble(gizlet_input *input, float strong, float weak, uint32_t duration_ms);
+
+/* Stops any active rumble effect. */
+void gizlet_input_stop_rumble(gizlet_input *input);
+
+/* Sets every writable gamepad LED zone to (r, g, b). */
+void gizlet_input_set_led(gizlet_input *input, uint8_t r, uint8_t g, uint8_t b);
+
+/* Sets one gamepad LED zone (index into leds) to (r, g, b). */
+void gizlet_input_set_led_zone(gizlet_input *input, uint8_t zone, uint8_t r, uint8_t g, uint8_t b);
+
+/* Turns off all writable gamepad LED zones. */
+void gizlet_input_clear_leds(gizlet_input *input);
+
+/* The library's version, such as "2.1.0". */
 const char *gizlet_input_version(void);
 
 #ifdef __cplusplus

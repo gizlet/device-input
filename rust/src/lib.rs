@@ -23,12 +23,14 @@ use std::sync::OnceLock;
 pub mod capi;
 #[cfg(all(target_os = "linux", feature = "evdev"))]
 pub mod evdev;
+mod feedback;
 mod input;
 #[cfg(feature = "raylib")]
 pub mod raylib;
 #[cfg(target_os = "emscripten")]
 pub mod web;
 
+pub use feedback::{Capabilities, LedPosition, LedZone};
 pub use input::{Extras, Frame, Input, POWER, VOLUME_DOWN, VOLUME_UP};
 
 /// What keys can drive: the Gizlet buttons, then the stick directions.

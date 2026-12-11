@@ -18,4 +18,14 @@ addToLibrary({
     HEAPU32[word + 12] = s.keyboardIsGamepad ? 1 : 0;
     return 1;
   },
+  gizlet_input_caps_v1() {
+    const caps = globalThis.gizletInput?.capabilities?.();
+    return caps?.rumble ? 1 : 0;
+  },
+  gizlet_input_rumble_v1(strong, weak, durationMs) {
+    globalThis.gizletInput?.rumble?.(strong, weak, durationMs);
+  },
+  gizlet_input_stop_rumble_v1() {
+    globalThis.gizletInput?.stopRumble?.();
+  },
 });

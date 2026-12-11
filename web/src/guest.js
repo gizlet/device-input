@@ -12,6 +12,10 @@ import { fromBits } from "./rules.js";
  *   pressed since the previous poll, including ones released again.
  * - `setTextMode(on)`, `nextChar()`: kept as no-ops for older games; the
  *   keyboard is a virtual gamepad only when no controller is connected.
+ * - `capabilities()`: `{ rumble, ledCount }` (`ledCount` is always `0` on the web).
+ * - `rumble(strong, weak, durationMs)`, `stopRumble()`: triggers or stops the
+ *   host's `vibrationActuator`.
+ * - `setLed(r, g, b)`, `setLedZone(zone, r, g, b)`, `clearLeds()`: safe no-ops.
  * - `active()`: whether the player is in front, focused and visible. Inside the player the
  *   game's frame never has the focus, so pause on this rather than on the frame's own focus.
  * - `storage`: `getItem`, `setItem`, `removeItem` and `keys()`, like
@@ -31,6 +35,7 @@ export function guest({ target } = {}) {
   let state = {
     buttons: 0, presses: 0, sticks: [0, 0, 0, 0], raw: [0, 0, 0, 0], triggers: [0, 0], keyboardIsGamepad: true,
   };
+  let caps = { rumble: false, ledCount: 0 };
   let presses = 0;
   const hosted = globalThis.parent && globalThis.parent !== globalThis;
   let local = null;
@@ -47,6 +52,9 @@ export function guest({ target } = {}) {
     globalThis.addEventListener("message", (event) => {
       if (event.source !== globalThis.parent || event.data?.protocol !== PROTOCOL) return;
       if (event.data.state) receive(event.data.state);
+      if (event.data.capabilities && typeof event.data.capabilities === "object") {
+        caps = { rumble: Boolean(event.data.capabilities.rumble), ledCount: 0 };
+      }
       if (event.data.saves && typeof event.data.saves === "object") {
         saves = new Map(Object.entries(event.data.saves).filter(([, v]) => typeof v === "string"));
         resolveReady();
@@ -98,6 +106,24 @@ export function guest({ target } = {}) {
     },
     setTextMode() {},
     nextChar() { return ""; },
+    capabilities() { return hosted ? { ...caps } : local.capabilities(); },
+    rumble(strong = 1, weak = 1, durationMs = 200) {
+      if (hosted) {
+        globalThis.parent.postMessage({ protocol: PROTOCOL, rumble: { strong, weak, durationMs } }, "*");
+      } else {
+        local?.rumble(strong, weak, durationMs);
+      }
+    },
+    stopRumble() {
+      if (hosted) {
+        globalThis.parent.postMessage({ protocol: PROTOCOL, stopRumble: true }, "*");
+      } else {
+        local?.stopRumble();
+      }
+    },
+    setLed() {},
+    setLedZone() {},
+    clearLeds() {},
     active() { return hosted ? state.active !== false : globalThis.document.hasFocus() && !globalThis.document.hidden; },
     /** On-screen buttons on a page running on its own; inside the player its shell has them. */
     press(source, button) { local?.press(source, button); },

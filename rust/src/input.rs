@@ -8,7 +8,7 @@
 //! - With the `raylib` feature, the keyboard and, without evdev gamepads,
 //!   raylib's gamepads.
 
-use crate::{InputConfig, Mapped, Pad, Raw, BUTTONS};
+use crate::{Capabilities, InputConfig, Mapped, Pad, Raw, BUTTONS};
 
 /// The volume and power keys, which are not Gizlet buttons. Only Gizlet OS's
 /// evdev devices report them.
@@ -76,6 +76,8 @@ pub struct Input {
     pub config: InputConfig,
     #[cfg(all(target_os = "linux", feature = "evdev"))]
     evdev: crate::evdev::Evdev,
+    #[cfg(all(target_os = "linux", feature = "evdev"))]
+    feedback: crate::feedback::Feedback,
 }
 
 impl Default for Input {
@@ -90,6 +92,86 @@ impl Input {
             config,
             #[cfg(all(target_os = "linux", feature = "evdev"))]
             evdev: Default::default(),
+            #[cfg(all(target_os = "linux", feature = "evdev"))]
+            feedback: crate::feedback::Feedback::new(),
+        }
+    }
+
+    /// The rumble and gamepad LED capabilities currently available.
+    pub fn capabilities(&self) -> Capabilities {
+        #[cfg(target_os = "emscripten")]
+        {
+            crate::web::capabilities()
+        }
+        #[cfg(all(target_os = "linux", feature = "evdev"))]
+        {
+            self.feedback.capabilities()
+        }
+        #[cfg(not(any(target_os = "emscripten", all(target_os = "linux", feature = "evdev"))))]
+        {
+            Capabilities::default()
+        }
+    }
+
+    /// Plays a dual-motor rumble effect (`strong` and `weak` clamped to `0..=1`)
+    /// for `duration_ms` milliseconds. Stops rumble if `duration_ms == 0` or
+    /// both magnitudes are `<= 0`.
+    pub fn rumble(&mut self, strong: f32, weak: f32, duration_ms: u32) {
+        #[cfg(target_os = "emscripten")]
+        {
+            crate::web::rumble(strong, weak, duration_ms);
+        }
+        #[cfg(all(target_os = "linux", feature = "evdev"))]
+        {
+            self.feedback.rumble(strong, weak, duration_ms);
+        }
+        #[cfg(not(any(target_os = "emscripten", all(target_os = "linux", feature = "evdev"))))]
+        {
+            let _ = (strong, weak, duration_ms);
+        }
+    }
+
+    /// Stops any active rumble effect.
+    pub fn stop_rumble(&mut self) {
+        #[cfg(target_os = "emscripten")]
+        {
+            crate::web::stop_rumble();
+        }
+        #[cfg(all(target_os = "linux", feature = "evdev"))]
+        {
+            self.feedback.stop_rumble();
+        }
+    }
+
+    /// Sets every writable gamepad LED zone to `(r, g, b)`.
+    pub fn set_led(&mut self, r: u8, g: u8, b: u8) {
+        #[cfg(all(target_os = "linux", feature = "evdev"))]
+        {
+            self.feedback.set_led(r, g, b);
+        }
+        #[cfg(not(all(target_os = "linux", feature = "evdev")))]
+        {
+            let _ = (r, g, b);
+        }
+    }
+
+    /// Sets one gamepad LED `zone` (index into [`Capabilities::leds`]) to `(r, g, b)`.
+    pub fn set_led_zone(&mut self, zone: usize, r: u8, g: u8, b: u8) {
+        #[cfg(all(target_os = "linux", feature = "evdev"))]
+        {
+            self.feedback.set_led_zone(zone, r, g, b);
+        }
+        #[cfg(not(all(target_os = "linux", feature = "evdev")))]
+        {
+            let _ = (zone, r, g, b);
+        }
+    }
+
+    /// Turns off all writable gamepad LED zones.
+    pub fn clear_leds(&mut self) {
+        #[cfg(all(target_os = "linux", feature = "evdev"))]
+        {
+            self.feedback.clear_leds();
         }
     }
 
@@ -144,6 +226,7 @@ impl Input {
         // The handheld's own devices replace raylib's view of the same gamepad.
         #[cfg(all(target_os = "linux", feature = "evdev"))]
         let has_pad = {
+            self.feedback.poll(time);
             let reading = self.evdev.poll(time);
             raw.pads.extend(reading.pads);
             frame.presses = self.config.resolve_presses(&reading.presses);
@@ -202,5 +285,19 @@ mod tests {
         let frame = input.resolve(&Raw::default(), &presses);
         assert!(!frame.mapped.down(Button::A) && frame.active(Button::A));
         assert!(frame.keyboard_is_gamepad);
+    }
+
+    #[test]
+    fn feedback_methods_are_safe_when_unsupported() {
+        let mut input = Input::new(InputConfig::default());
+        let caps = input.capabilities();
+        let _ = (caps.rumble, caps.rumble_devices, caps.leds.len());
+        input.rumble(1.0, 0.5, 100);
+        input.rumble(f32::NAN, -1.0, 0);
+        input.stop_rumble();
+        input.set_led(255, 128, 0);
+        input.set_led_zone(0, 10, 20, 30);
+        input.set_led_zone(99, 10, 20, 30);
+        input.clear_leds();
     }
 }

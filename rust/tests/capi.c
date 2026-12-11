@@ -60,6 +60,25 @@ int main(void) {
   /* The reader runs with whatever devices there are (none in CI). */
   gizlet_input *input = gizlet_input_new();
   gizlet_input_read(input, 0.0, &out);
+
+  gizlet_input_caps caps;
+  memset(&caps, 0xff, sizeof caps);
+  gizlet_input_caps_get(NULL, &caps);
+  CHECK(caps.rumble == 0 && caps.rumble_devices == 0 && caps.led_count == 0);
+  gizlet_input_caps_get(input, NULL);
+  gizlet_input_caps_get(input, &caps);
+  CHECK(caps.led_count <= 8);
+  gizlet_input_rumble(NULL, 1.0f, 1.0f, 100);
+  gizlet_input_rumble(input, 0.8f, 0.4f, 100);
+  gizlet_input_stop_rumble(NULL);
+  gizlet_input_stop_rumble(input);
+  gizlet_input_set_led(NULL, 255, 0, 0);
+  gizlet_input_set_led(input, 255, 128, 0);
+  gizlet_input_set_led_zone(NULL, 0, 0, 255, 0);
+  gizlet_input_set_led_zone(input, 0, 0, 255, 0);
+  gizlet_input_clear_leds(NULL);
+  gizlet_input_clear_leds(input);
+
   gizlet_input_free(input);
 
   if (failures) return 1;
