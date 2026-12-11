@@ -255,7 +255,7 @@ mod leds {
     }
 
     impl LedBank {
-        #[cfg_attr(not(test), allow(dead_code))]
+        #[cfg(any(all(target_os = "linux", feature = "evdev"), all(unix, test)))]
         pub(crate) fn from_sysfs(root: &Path) -> Self {
             let Ok(entries) = std::fs::read_dir(root) else {
                 return Self::default();
