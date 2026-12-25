@@ -115,6 +115,23 @@ fn hat(code: usize, value: i32) -> Option<&'static str> {
     }
 }
 
+const VPAD_PHYS_PREFIX: &str = "gizlet-vpad/";
+
+/// Whether an evdev `EVIOCGPHYS` string belongs to a canonical virtual gamepad
+/// managed by `gizlet-inputd`.
+pub(crate) fn is_vpad_phys(phys: &str) -> bool {
+    phys.starts_with(VPAD_PHYS_PREFIX)
+}
+
+/// Reads the device's `EVIOCGPHYS` physical path string, or empty on failure.
+pub(crate) fn device_phys(raw: libc::c_int) -> String {
+    let mut phys = [0u8; 256];
+    if unsafe { libc::ioctl(raw, eviocg(0x07, phys.len() - 1) as _, phys.as_mut_ptr()) } < 0 {
+        return String::new();
+    }
+    CStr::from_bytes_until_nul(&phys).map(|p| p.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
 /// `_IOC(_IOC_READ, 'E', nr, size)`.
 pub(crate) fn eviocg(nr: u64, size: usize) -> u64 {
     (2 << 30) | ((size as u64) << 16) | ((b'E' as u64) << 8) | nr
@@ -176,6 +193,8 @@ struct Device {
     fd: OwnedFd,
     name: String,
     gamepad: bool,
+    /// Canonical virtual gamepad created by `gizlet-inputd` (`gizlet-vpad/*`).
+    vpad: bool,
     /// The system turns this device's volume keys into volume changes.
     system_volume: bool,
     keys: Vec<bool>,
@@ -205,6 +224,7 @@ impl Device {
         let mut name = [0u8; 256];
         unsafe { libc::ioctl(raw, eviocg(0x06, name.len() - 1) as _, name.as_mut_ptr()) };
         let name = CStr::from_bytes_until_nul(&name).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let vpad = is_vpad_phys(&device_phys(raw));
         let mut abs_bits = [0u8; ABS_CNT / 8];
         unsafe { libc::ioctl(raw, eviocg(0x20 + EV_ABS as u64, abs_bits.len()) as _, abs_bits.as_mut_ptr()) };
         let mut abs = [Abs::default(); ABS_CNT];
@@ -232,7 +252,17 @@ impl Device {
             .any(|device| {
                 device == path || std::fs::canonicalize(device).is_ok_and(|node| node == std::path::Path::new(path))
             });
-        Some(Device { path: path.to_string(), fd, name, gamepad, system_volume, keys, abs, has_abs })
+        Some(Device { path: path.to_string(), fd, name, gamepad, vpad, system_volume, keys, abs, has_abs })
+    }
+
+    fn trigger_axes(&self) -> (usize, usize) {
+        let brake_gas =
+            self.has_abs[ABS_BRAKE] && self.has_abs[ABS_GAS] && !self.has_abs[ABS_RX] && !self.has_abs[ABS_RY];
+        if brake_gas {
+            (ABS_BRAKE, ABS_GAS)
+        } else {
+            (ABS_Z, ABS_RZ)
+        }
     }
 
     /// The system acts on this device's volume keys for every app.
@@ -288,7 +318,25 @@ impl Device {
                                 presses.buttons[position(p)] = true;
                             }
                         }
+                        // An analog trigger pulled past half-way from below half-way.
+                        let (left_trigger, right_trigger) = self.trigger_axes();
+                        let trigger_slot = if code == left_trigger {
+                            Some(4)
+                        } else if code == right_trigger {
+                            Some(5)
+                        } else {
+                            None
+                        };
+                        let prev_ranged = trigger_slot.map(|_| self.abs[code].ranged());
                         self.abs[code].value = e.value;
+                        if let (Some(slot), Some(prev)) = (trigger_slot, prev_ranged) {
+                            if self.has_abs[code] {
+                                let now = self.abs[code].ranged();
+                                if prev < 0.5 && now >= 0.5 {
+                                    presses.axes[slot] = presses.axes[slot].max(now);
+                                }
+                            }
+                        }
                     }
                     _ => {}
                 }
@@ -360,6 +408,14 @@ pub struct Evdev {
 }
 
 impl Evdev {
+    fn has_vpad(&self) -> bool {
+        self.devices.iter().any(|d| d.gamepad && d.vpad)
+    }
+
+    fn active_gamepad(d: &Device, vpad_only: bool) -> bool {
+        d.gamepad && (!vpad_only || d.vpad)
+    }
+
     /// Reads pending events. `time` is in seconds, for rescanning devices.
     pub fn poll(&mut self, time: f64) -> Reading {
         if self.scanned.is_none_or(|t| time - t > 2.0) {
@@ -367,18 +423,25 @@ impl Evdev {
             self.maybe_scan(std::path::Path::new("/dev/input"));
         }
         let mut reading = Reading::default();
+        let mut vpad_presses = Pad::default();
+        let mut phys_presses = Pad::default();
         let mut presses = [false; 3];
         let before = self.devices.len();
-        self.devices.retain_mut(|d| d.read(&mut reading.presses, &mut presses));
+        self.devices.retain_mut(|d| {
+            let target = if d.vpad { &mut vpad_presses } else { &mut phys_presses };
+            d.read(target, &mut presses)
+        });
         if self.devices.len() < before {
             // A device disappeared; re-check `/dev/input` on the next poll even
             // if the filesystem mtime granularity matched the previous scan.
             self.dir_mtime = None;
         }
+        let vpad_only = self.has_vpad();
+        reading.presses = if vpad_only { vpad_presses } else { phys_presses };
         reading.extras.presses = presses;
         for d in &self.devices {
             let pad = d.state(&mut reading.extras);
-            if d.gamepad {
+            if Self::active_gamepad(d, vpad_only) {
                 reading.pads.push(pad);
             }
         }
@@ -407,7 +470,8 @@ impl Evdev {
 
     /// The connected controllers' names.
     pub fn pads(&self) -> Vec<String> {
-        self.devices.iter().filter(|d| d.gamepad).map(|d| d.name.clone()).collect()
+        let vpad_only = self.has_vpad();
+        self.devices.iter().filter(|d| Self::active_gamepad(d, vpad_only)).map(|d| d.name.clone()).collect()
     }
 
     /// Whether a gamepad is connected.
@@ -434,6 +498,7 @@ mod tests {
             fd: reader.into(),
             name: String::new(),
             gamepad: true,
+            vpad: false,
             system_volume: true,
             keys: vec![false; KEY_CNT],
             abs: [Abs::default(); ABS_CNT],
@@ -595,5 +660,63 @@ mod tests {
         assert!(device.read(&mut presses, &mut extras));
         assert_eq!(presses, Pad::default());
         assert_eq!(device.state(&mut Extras::default()), Pad::default());
+    }
+
+    #[test]
+    fn analog_trigger_single_frame_tap_records_press() {
+        let (mut device, writer) = test_device();
+        for code in [ABS_Z, ABS_RZ] {
+            device.has_abs[code] = true;
+            device.abs[code] = Abs { value: 0, min: 0, max: 255, flat: 0 };
+        }
+        send(&writer, &[(EV_ABS, ABS_Z, 255), (EV_ABS, ABS_Z, 0), (EV_ABS, ABS_RZ, 100)]);
+        let (mut presses, mut extras) = (Pad::default(), [false; 3]);
+        assert!(device.read(&mut presses, &mut extras));
+        assert_eq!(presses.axes[4], 1.0, "L2 analog tap crossed 0.5");
+        assert_eq!(presses.axes[5], 0.0, "R2 below 0.5 does not trigger press");
+        assert_eq!(device.state(&mut Extras::default()).axes[4], 0.0, "L2 released");
+
+        // Crossing 0.5 from 100 -> 200 triggers R2 press once; further movement above 0.5 does not re-trigger.
+        send(&writer, &[(EV_ABS, ABS_RZ, 200), (EV_ABS, ABS_RZ, 255)]);
+        let (mut presses, mut extras) = (Pad::default(), [false; 3]);
+        assert!(device.read(&mut presses, &mut extras));
+        assert!(presses.axes[5] >= 0.5);
+        send(&writer, &[(EV_ABS, ABS_RZ, 250)]);
+        let (mut presses, mut extras) = (Pad::default(), [false; 3]);
+        assert!(device.read(&mut presses, &mut extras));
+        assert_eq!(presses.axes[5], 0.0);
+    }
+
+    #[test]
+    fn vpad_preferred_over_physical_gamepads_with_automatic_fallback() {
+        assert!(is_vpad_phys("gizlet-vpad/slot0"));
+        assert!(!is_vpad_phys("gizlet-uinput-broker"));
+        assert!(!is_vpad_phys(""));
+
+        let (mut phys, phys_w) = test_device();
+        phys.name = "H700 Gamepad".into();
+        phys.vpad = false;
+        let (mut vpad, vpad_w) = test_device();
+        vpad.name = "Microsoft X-Box 360 pad".into();
+        vpad.vpad = true;
+
+        let mut evdev = Evdev { devices: vec![phys, vpad], scanned: Some(0.0), dir_mtime: None };
+        assert_eq!(evdev.pads(), vec!["Microsoft X-Box 360 pad"]);
+
+        send(&phys_w, &[(EV_KEY, BTN_SOUTH, 1)]);
+        send(&vpad_w, &[(EV_KEY, BTN_EAST, 1)]);
+        let reading = evdev.poll(0.5);
+        assert_eq!(reading.pads.len(), 1);
+        assert_eq!(down(&reading.pads[0]), ["east"]);
+        assert_eq!(down(&reading.presses), ["east"]);
+
+        // Disconnecting vpad seamlessly falls back to physical gamepad on the same poll.
+        drop(vpad_w);
+        send(&phys_w, &[(EV_KEY, BTN_NORTH, 1)]);
+        let reading = evdev.poll(1.0);
+        assert_eq!(evdev.pads(), vec!["H700 Gamepad"]);
+        assert_eq!(reading.pads.len(), 1);
+        assert_eq!(down(&reading.pads[0]), ["south", "north"]);
+        assert_eq!(down(&reading.presses), ["north"]);
     }
 }

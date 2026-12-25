@@ -444,7 +444,7 @@ mod leds {
 mod linux {
     use super::leds::LedBank;
     use super::{clamp_unit, Capabilities};
-    use crate::evdev::{bit, eviocg, sorted_event_paths};
+    use crate::evdev::{bit, device_phys, eviocg, is_vpad_phys, sorted_event_paths};
     use std::ffi::CString;
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
     use std::os::unix::fs::MetadataExt;
@@ -476,6 +476,7 @@ mod linux {
         path: String,
         dev_ino: (u64, u64),
         fd: OwnedFd,
+        vpad: bool,
         effect_id: Option<i16>,
     }
 
@@ -502,7 +503,8 @@ mod linux {
                 return None;
             }
             let meta = std::fs::metadata(path).ok()?;
-            Some(Self { path: path.to_string(), dev_ino: (meta.rdev(), meta.ino()), fd, effect_id: None })
+            let vpad = is_vpad_phys(&device_phys(raw));
+            Some(Self { path: path.to_string(), dev_ino: (meta.rdev(), meta.ino()), fd, vpad, effect_id: None })
         }
 
         fn still_present(&self) -> bool {
@@ -571,6 +573,10 @@ mod linux {
     }
 
     impl RumbleBank {
+        fn has_vpad(&self) -> bool {
+            self.devices.iter().any(|d| d.vpad)
+        }
+
         fn maybe_scan(&mut self, dir: &Path) {
             let mtime = std::fs::metadata(dir).and_then(|m| m.modified()).ok();
             if mtime.is_some() && self.dir_mtime == mtime {
@@ -616,7 +622,8 @@ mod linux {
         }
 
         pub(crate) fn capabilities(&self) -> Capabilities {
-            let rumble_devices = self.rumble.devices.len();
+            let vpad_only = self.rumble.has_vpad();
+            let rumble_devices = self.rumble.devices.iter().filter(|d| !vpad_only || d.vpad).count();
             Capabilities { rumble: rumble_devices > 0, rumble_devices, leds: self.leds.zones() }
         }
 
@@ -634,8 +641,15 @@ mod linux {
             let strong_mag = (s * 65535.0).round() as u16;
             let weak_mag = (w * 65535.0).round() as u16;
             let len = duration_ms.min(u16::MAX as u32) as u16;
+            let vpad_only = self.rumble.has_vpad();
             let before = self.rumble.devices.len();
-            self.rumble.devices.retain_mut(|d| d.play(strong_mag, weak_mag, len));
+            self.rumble.devices.retain_mut(|d| {
+                if vpad_only && !d.vpad {
+                    d.stop();
+                    return d.still_present();
+                }
+                d.play(strong_mag, weak_mag, len)
+            });
             if self.rumble.devices.len() < before {
                 self.rumble.dir_mtime = None;
             }
