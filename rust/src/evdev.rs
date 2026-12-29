@@ -59,6 +59,26 @@ const ABS_HAT0X: usize = 0x10;
 const ABS_HAT0Y: usize = 0x11;
 const ABS_CNT: usize = 0x40;
 
+const BUS_I2C: u16 = 0x18;
+const BUS_HOST: u16 = 0x19;
+const USB_VENDOR_MICROSOFT: u16 = 0x045e;
+
+/// Whether a Linux evdev device follows the `xpad` / Microsoft Xbox convention
+/// where `BTN_NORTH` (`0x133` = `BTN_X`) is physical West (X) and `BTN_WEST`
+/// (`0x134` = `BTN_Y`) is physical North (Y). Covers both real Linux `xpad` /
+/// Xbox BLE controllers and `gizlet-inputd`'s canonical `Microsoft X-Box 360 pad`
+/// (`045e:028e`).
+fn has_xpad_xy_quirk(bustype: u16, vendor: u16, name: &str) -> bool {
+    if bustype == BUS_HOST || bustype == BUS_I2C {
+        return false;
+    }
+    if vendor == USB_VENDOR_MICROSOFT {
+        return true;
+    }
+    let lower = name.to_ascii_lowercase();
+    lower.contains("x-box") || lower.contains("xbox 360") || lower.contains("xbox one")
+}
+
 /// Where a Linux code lands: a position in [`POSITIONS`] or one of the
 /// [`Extras`] keys.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -195,6 +215,9 @@ struct Device {
     gamepad: bool,
     /// Canonical virtual gamepad created by `gizlet-inputd` (`gizlet-vpad/*`).
     vpad: bool,
+    /// Linux `xpad` / Microsoft Xbox convention: `BTN_NORTH` (`0x133`) is physical West,
+    /// `BTN_WEST` (`0x134`) is physical North.
+    xpad_xy_quirk: bool,
     /// The system turns this device's volume keys into volume changes.
     system_volume: bool,
     keys: Vec<bool>,
@@ -224,6 +247,13 @@ impl Device {
         let mut name = [0u8; 256];
         unsafe { libc::ioctl(raw, eviocg(0x06, name.len() - 1) as _, name.as_mut_ptr()) };
         let name = CStr::from_bytes_until_nul(&name).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let mut id_raw = [0u16; 4];
+        let (bustype, vendor) = if unsafe { libc::ioctl(raw, eviocg(0x02, 8) as _, id_raw.as_mut_ptr()) } == 0 {
+            (id_raw[0], id_raw[1])
+        } else {
+            (0, 0)
+        };
+        let xpad_xy_quirk = has_xpad_xy_quirk(bustype, vendor, &name);
         let vpad = is_vpad_phys(&device_phys(raw));
         let mut abs_bits = [0u8; ABS_CNT / 8];
         unsafe { libc::ioctl(raw, eviocg(0x20 + EV_ABS as u64, abs_bits.len()) as _, abs_bits.as_mut_ptr()) };
@@ -252,7 +282,18 @@ impl Device {
             .any(|device| {
                 device == path || std::fs::canonicalize(device).is_ok_and(|node| node == std::path::Path::new(path))
             });
-        Some(Device { path: path.to_string(), fd, name, gamepad, vpad, system_volume, keys, abs, has_abs })
+        Some(Device {
+            path: path.to_string(),
+            fd,
+            name,
+            gamepad,
+            vpad,
+            xpad_xy_quirk,
+            system_volume,
+            keys,
+            abs,
+            has_abs,
+        })
     }
 
     fn trigger_axes(&self) -> (usize, usize) {
@@ -271,6 +312,13 @@ impl Device {
     }
 
     fn slot(&self, code: usize) -> Option<Slot> {
+        if self.xpad_xy_quirk {
+            match code {
+                BTN_NORTH => return Some(Slot::Position("west")),
+                BTN_WEST => return Some(Slot::Position("north")),
+                _ => {}
+            }
+        }
         MAP.iter().find(|&&(key, _)| key == code).map(|&(_, slot)| slot).or_else(|| {
             if !self.gamepad {
                 return None;
@@ -351,8 +399,9 @@ impl Device {
     fn state(&self, extras: &mut Extras) -> Pad {
         let mut pad = Pad::default();
         let fallback = [(KEY_BACK, Slot::Position("back")), (KEY_HOMEPAGE, Slot::Position("guide"))];
-        for (code, slot) in MAP.into_iter().chain(self.gamepad.then_some(fallback).into_iter().flatten()) {
+        for (code, default_slot) in MAP.into_iter().chain(self.gamepad.then_some(fallback).into_iter().flatten()) {
             if self.keys[code] {
+                let slot = self.slot(code).unwrap_or(default_slot);
                 if self.system_handles(slot) {
                     if let Slot::Extra(e) = slot {
                         extras.system[e] = true;
@@ -499,6 +548,7 @@ mod tests {
             name: String::new(),
             gamepad: true,
             vpad: false,
+            xpad_xy_quirk: false,
             system_volume: true,
             keys: vec![false; KEY_CNT],
             abs: [Abs::default(); ABS_CNT],
@@ -718,5 +768,35 @@ mod tests {
         assert_eq!(reading.pads.len(), 1);
         assert_eq!(down(&reading.pads[0]), ["south", "north"]);
         assert_eq!(down(&reading.presses), ["north"]);
+    }
+
+    #[test]
+    fn xpad_and_canonical_vpad_map_btn_north_to_west_and_btn_west_to_north() {
+        assert!(has_xpad_xy_quirk(0x0003, 0x045e, "Microsoft X-Box 360 pad"));
+        assert!(has_xpad_xy_quirk(0x0005, 0x045e, "Xbox Wireless Controller"));
+        assert!(has_xpad_xy_quirk(0x0003, 0x2dc8, "8BitDo X-Box 360 pad"));
+        assert!(!has_xpad_xy_quirk(BUS_HOST, 0x0001, "r36s_Gamepad"));
+        assert!(!has_xpad_xy_quirk(BUS_HOST, 0x045e, "Synthetic Host Pad"));
+        assert!(!has_xpad_xy_quirk(BUS_I2C, 0x045e, "Synthetic I2C Pad"));
+        assert!(!has_xpad_xy_quirk(0x0005, 0x054c, "DualSense Wireless Controller"));
+
+        let (mut xpad, writer) = test_device();
+        xpad.name = "Microsoft X-Box 360 pad".into();
+        xpad.vpad = true;
+        xpad.xpad_xy_quirk = true;
+
+        // Linux xpad emits BTN_NORTH (0x133 = BTN_X) for physical West (Xbox X / Gizlet Y),
+        // and BTN_WEST (0x134 = BTN_Y) for physical North (Xbox Y / Gizlet X).
+        send(&writer, &[(EV_KEY, BTN_NORTH, 1), (EV_KEY, BTN_NORTH, 0), (EV_KEY, BTN_WEST, 1)]);
+        let (mut presses, mut extras) = (Pad::default(), [false; 3]);
+        assert!(xpad.read(&mut presses, &mut extras));
+        assert_eq!(down(&presses), ["west", "north"]);
+        let state = xpad.state(&mut Extras::default());
+        assert_eq!(down(&state), ["north"]);
+
+        let mapped = crate::InputConfig::default().resolve(&crate::Raw { keys: 0, pads: vec![state] });
+        assert!(mapped.down(crate::Button::X) && !mapped.down(crate::Button::Y));
+        let mapped_west = crate::InputConfig::default().resolve(&crate::Raw { keys: 0, pads: vec![presses] });
+        assert!(mapped_west.down(crate::Button::Y) && mapped_west.down(crate::Button::X));
     }
 }
