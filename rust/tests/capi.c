@@ -59,6 +59,8 @@ int main(void) {
 
   /* The reader runs with whatever devices there are (none in CI). */
   gizlet_input *input = gizlet_input_new();
+  CHECK(gizlet_input_is_virtual(NULL) == 0);
+  CHECK(gizlet_input_is_virtual(input) == 0);
   gizlet_input_read(input, 0.0, &out);
 
   gizlet_input_caps caps;

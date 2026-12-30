@@ -197,6 +197,11 @@ pub unsafe extern "C" fn gizlet_input_resolve(
     let (Some(input), Some(out)) = (unsafe { input.as_ref() }, unsafe { out.as_mut() }) else {
         return;
     };
+    #[cfg(not(target_os = "emscripten"))]
+    if let Some(frame) = input.read_virtual() {
+        *out = GizletInputState::from(&frame);
+        return;
+    }
     let pads: Vec<Pad> = if pads.is_null() || count == 0 {
         Vec::new()
     } else {
@@ -320,7 +325,18 @@ pub unsafe extern "C" fn gizlet_input_clear_leds(input: *mut Input) {
     }
 }
 
-/// This library's version, such as "2.1.0".
+/// Non-zero when the out-of-process virtual gamepad channel (`GIZLET_VIRTUAL_INPUT`)
+/// is active on `input`.
+///
+/// # Safety
+///
+/// `input` is null or came from `gizlet_input_new*`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gizlet_input_is_virtual(input: *const Input) -> c_int {
+    unsafe { input.as_ref() }.is_some_and(Input::is_virtual) as c_int
+}
+
+/// This library's version, such as "2.4.0".
 #[unsafe(no_mangle)]
 pub extern "C" fn gizlet_input_version() -> *const c_char {
     concat!(env!("CARGO_PKG_VERSION"), "\0").as_ptr().cast()
@@ -434,5 +450,36 @@ mod tests {
             gizlet_input_clear_leds(input);
             gizlet_input_free(input);
         }
+    }
+
+    #[cfg(not(target_os = "emscripten"))]
+    #[test]
+    fn virtual_input_flows_through_capi_read_and_resolve() {
+        let path = std::env::temp_dir().join(format!("gizlet-capi-vpad-{}.bin", std::process::id()));
+        let mut writer = crate::virtual_input::VirtualPadWriter::create(&path).unwrap();
+        let mut config = InputConfig::default();
+        config.swap_ab(true);
+        let input = boxed(Input::with_virtual_input(config, Some(path.clone())));
+        assert_eq!(unsafe { gizlet_input_is_virtual(std::ptr::null()) }, 0);
+        assert_eq!(unsafe { gizlet_input_is_virtual(input) }, 1);
+
+        writer.publish(Button::A.bit(), Button::Start.bit(), [(0.5, -0.25), (0.0, 0.0)], [0.0, 0.75], 0).unwrap();
+
+        let mut out = GizletInputState::default();
+        unsafe { gizlet_input_read(input, 0.0, &mut out) };
+        assert_eq!(out.buttons, Button::A.bit() | Button::R2.bit());
+        assert_eq!(out.presses & Button::Start.bit(), Button::Start.bit());
+        assert_eq!(out.sticks[0], 0.5);
+        assert_eq!(out.sticks[1], -0.25);
+        assert_eq!(out.keyboard_is_gamepad, 0);
+
+        writer.publish(Button::B.bit(), 0, [(0.0, 0.0); 2], [0.0; 2], 0).unwrap();
+        let mut resolved = GizletInputState::default();
+        unsafe { gizlet_input_resolve(input, u64::MAX, 0, std::ptr::null(), 0, std::ptr::null(), &mut resolved) };
+        assert_eq!(resolved.buttons, Button::B.bit());
+        assert_eq!(resolved.keyboard_is_gamepad, 0);
+
+        unsafe { gizlet_input_free(input) };
+        let _ = std::fs::remove_file(&path);
     }
 }

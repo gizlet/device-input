@@ -9,6 +9,10 @@
 //!   raylib's gamepads.
 
 use crate::{Capabilities, InputConfig, Mapped, Pad, Raw, BUTTONS};
+#[cfg(not(target_os = "emscripten"))]
+use std::path::PathBuf;
+#[cfg(not(target_os = "emscripten"))]
+use std::sync::Mutex;
 
 /// The volume and power keys, which are not Gizlet buttons. Only Gizlet OS's
 /// evdev devices report them.
@@ -74,6 +78,8 @@ fn apply_keyboard(has_pad: bool, read_keys: impl FnOnce() -> u128, raw: &mut Raw
 /// Reads the controls each frame.
 pub struct Input {
     pub config: InputConfig,
+    #[cfg(not(target_os = "emscripten"))]
+    virtual_input: Option<Mutex<crate::virtual_input::VirtualInput>>,
     #[cfg(all(target_os = "linux", feature = "evdev"))]
     evdev: crate::evdev::Evdev,
     #[cfg(all(target_os = "linux", feature = "evdev"))]
@@ -88,13 +94,68 @@ impl Default for Input {
 
 impl Input {
     pub fn new(config: InputConfig) -> Input {
+        #[cfg(not(target_os = "emscripten"))]
+        let virtual_input = crate::virtual_input::VirtualInput::from_env().map(Mutex::new);
         Input {
             config,
+            #[cfg(not(target_os = "emscripten"))]
+            virtual_input,
             #[cfg(all(target_os = "linux", feature = "evdev"))]
             evdev: Default::default(),
             #[cfg(all(target_os = "linux", feature = "evdev"))]
             feedback: crate::feedback::Feedback::new(),
         }
+    }
+
+    /// Creates an [`Input`] explicitly bound to a `GZVI` v1 virtual gamepad
+    /// file (or disabled when `path` is `None`), without reading
+    /// `GIZLET_VIRTUAL_INPUT` from the process environment.
+    #[cfg(not(target_os = "emscripten"))]
+    pub fn with_virtual_input(config: InputConfig, path: Option<PathBuf>) -> Input {
+        Input {
+            config,
+            virtual_input: path.map(|p| Mutex::new(crate::virtual_input::VirtualInput::new(p))),
+            #[cfg(all(target_os = "linux", feature = "evdev"))]
+            evdev: Default::default(),
+            #[cfg(all(target_os = "linux", feature = "evdev"))]
+            feedback: crate::feedback::Feedback::new(),
+        }
+    }
+
+    /// Whether the out-of-process virtual gamepad channel (`GIZLET_VIRTUAL_INPUT`)
+    /// is active on this reader.
+    pub fn is_virtual(&self) -> bool {
+        #[cfg(not(target_os = "emscripten"))]
+        {
+            self.virtual_input.is_some()
+        }
+        #[cfg(target_os = "emscripten")]
+        {
+            false
+        }
+    }
+
+    /// The latest committed sequence number from `GIZLET_VIRTUAL_INPUT`, if
+    /// active and readable, without consuming sub-frame press edges. Useful
+    /// for deterministic step-mode hosts (`GIZLET_STEP_MODE=1`).
+    pub fn virtual_seq(&self) -> Option<u64> {
+        #[cfg(not(target_os = "emscripten"))]
+        {
+            let mutex = self.virtual_input.as_ref()?;
+            let mut reader = mutex.lock().unwrap_or_else(|e| e.into_inner());
+            reader.peek_seq()
+        }
+        #[cfg(target_os = "emscripten")]
+        {
+            None
+        }
+    }
+
+    #[cfg(not(target_os = "emscripten"))]
+    pub(crate) fn read_virtual(&self) -> Option<Frame> {
+        let mutex = self.virtual_input.as_ref()?;
+        let mut reader = mutex.lock().unwrap_or_else(|e| e.into_inner());
+        Some(reader.read())
     }
 
     /// The rumble and gamepad LED capabilities currently available.
@@ -192,6 +253,9 @@ impl Input {
         }
         #[cfg(not(target_os = "emscripten"))]
         {
+            if let Some(frame) = self.read_virtual() {
+                return frame;
+            }
             let mut raw = Raw::default();
             let mut frame = Frame::default();
             self.read_native(time, &mut raw, &mut frame);
@@ -299,5 +363,34 @@ mod tests {
         input.set_led_zone(0, 10, 20, 30);
         input.set_led_zone(99, 10, 20, 30);
         input.clear_leds();
+    }
+
+    #[test]
+    fn virtual_input_bypasses_config_swap_ab_and_deadzone() {
+        let path = std::env::temp_dir().join(format!("gizlet-input-bypass-{}.bin", std::process::id()));
+        let mut writer = crate::virtual_input::VirtualPadWriter::create(&path).unwrap();
+        let mut config = InputConfig::parse(
+            r#"{"version":1,"gamepad":{"a":["south"],"b":["east"]},"sticks":{"left":{"deadzone":0.8}}}"#,
+        )
+        .unwrap();
+        config.swap_ab(true);
+        let mut input = Input::with_virtual_input(config, Some(path.clone()));
+        assert!(input.is_virtual());
+
+        writer.publish(Button::A.bit() | Button::Up.bit(), 0, [(0.25, -0.35), (0.0, 0.0)], [0.6, 0.0], 0).unwrap();
+
+        let frame = input.read(0.0);
+        assert!(frame.mapped.down(Button::A));
+        assert!(!frame.mapped.down(Button::B));
+        assert!(frame.mapped.down(Button::Up));
+        assert!(frame.mapped.down(Button::L2));
+        assert_eq!(frame.mapped.sticks[0], (0.25, -0.35));
+        assert_eq!(frame.pads, frame.mapped);
+        assert_eq!(frame.keys.bits(), 0);
+        assert!(!frame.keyboard_is_gamepad);
+        assert_eq!(frame.controllers, [crate::virtual_input::VIRTUAL_CONTROLLER_NAME]);
+        assert!(frame.presses[Button::A as usize]);
+
+        let _ = std::fs::remove_file(&path);
     }
 }

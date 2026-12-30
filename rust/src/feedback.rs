@@ -31,7 +31,6 @@ pub struct Capabilities {
 }
 
 /// Clamps `v` to `0.0..=1.0`, mapping non-finite values to `0.0`.
-#[cfg(any(test, target_os = "emscripten", all(target_os = "linux", feature = "evdev")))]
 pub(crate) fn clamp_unit(v: f32) -> f32 {
     if v.is_finite() {
         v.clamp(0.0, 1.0)

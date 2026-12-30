@@ -79,7 +79,7 @@ Each frame:
 
 ```toml
 [dependencies]
-gizlet-device-input = { git = "https://github.com/gizlet/device-input", tag = "v2.3.0", features = ["raylib"] }
+gizlet-device-input = { git = "https://github.com/gizlet/device-input", tag = "v2.4.0", features = ["raylib"] }
 ```
 
 Features: `raylib` reads the keyboard and raylib's gamepads; `evdev` reads the handheld's own devices on Linux (Gizlet OS), which then replace raylib's view of the same gamepad, and reports the volume and power keys apart.
@@ -98,6 +98,8 @@ loop {
 On `wasm32-unknown-emscripten` the same `Input::read` takes the state the gizlet.io player computed: link [`web/src/emscripten.js`](web/src/emscripten.js) with `--js-library` and load the web module on the page (below).
 
 **Feedback (rumble & gamepad LEDs).** `input.capabilities()` reports `rumble`, `rumble_devices`, and `leds` (`LedZone`s on Linux `evdev` from `/sys/class/leds/`). Call `input.rumble(strong, weak, duration_ms)`, `input.stop_rumble()`, `input.set_led(r, g, b)`, `input.set_led_zone(zone, r, g, b)`, and `input.clear_leds()`; dropping `Input` stops rumble and zeros any touched gamepad LEDs.
+
+**Virtual gamepad (`GIZLET_VIRTUAL_INPUT`).** On native targets, setting `GIZLET_VIRTUAL_INPUT` to a 136-byte `GZVI` v1 seqlock state file switches `Input::read`, `Input::read_filtered`, `gizlet_input_read`, and `gizlet_input_resolve` to logical buttons, sticks, triggers, and per-button sub-frame press counters directly — bypassing `GIZLET_INPUT_CONFIG`, `GIZLET_SWAP_AB`, and user stick dead zones, suppressing physical keyboard/controller crosstalk (`keyboard_is_gamepad = false`, `controllers = ["Gizlet Virtual Gamepad"]`), and auto-zeroing held state after `ttl_ms`. When unset, there is zero overhead.
 
 ## C
 
@@ -146,7 +148,7 @@ The module is served from `https://gizlet.io/sdk/input/1.js` (the latest 1.x) an
 ```yaml
 dependencies:
   gizlet_device_input:
-    git: { url: https://github.com/gizlet/device-input, ref: v2.3.0, path: dart }
+    git: { url: https://github.com/gizlet/device-input, ref: v2.4.0, path: dart }
 ```
 
 Wrap the app in `GizletInputScope`: each Gizlet button press becomes a `GizletButtonIntent` at the focused widget, and unhandled, the D-pad moves the focus and A activates, so a Flutter UI built for focus works with Gizlet's controls. `onState` and `GizletInput.instance.states` give the sticks and triggers. On Gizlet OS the states come from flutter_gizlet's runner on the event channel `gizlet/input` (maps with `buttons`, `presses`, `sticks`, `raw`, `triggers`, `active`, as the web module's messages); in a browser, from gizlet-input's `guest()`, which the page must load before the app starts. `GizletFeedback` provides `capabilities()`, `rumble(...)`, `stopRumble()`, `setLed(...)`, `setLedZone(...)`, and `clearLeds()` over `gizlet/feedback` on native runners or `guest()` in a browser.
