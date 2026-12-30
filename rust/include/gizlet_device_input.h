@@ -134,7 +134,11 @@ void gizlet_input_set_led_zone(gizlet_input *input, uint8_t zone, uint8_t r, uin
 /* Turns off all writable gamepad LED zones. */
 void gizlet_input_clear_leds(gizlet_input *input);
 
-/* The library's version, such as "2.1.0". */
+/* Non-zero when the out-of-process virtual gamepad channel (GIZLET_VIRTUAL_INPUT)
+ * is active on input. */
+int gizlet_input_is_virtual(const gizlet_input *input);
+
+/* The library's version, such as "2.4.0". */
 const char *gizlet_input_version(void);
 
 #ifdef __cplusplus

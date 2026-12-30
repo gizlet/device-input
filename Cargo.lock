@@ -109,7 +109,7 @@ dependencies = [
 
 [[package]]
 name = "gizlet-device-input"
-version = "2.3.0"
+version = "2.4.0"
 dependencies = [
  "libc",
  "raylib-sys",

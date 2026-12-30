@@ -27,6 +27,8 @@ mod feedback;
 mod input;
 #[cfg(feature = "raylib")]
 pub mod raylib;
+#[cfg(not(target_os = "emscripten"))]
+pub mod virtual_input;
 #[cfg(target_os = "emscripten")]
 pub mod web;
 
